@@ -100,6 +100,10 @@ test("maps production and preview origins without mixing them", () => {
     phase3OriginFor("https://hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app"),
     "https://hspos-phase3-git-integration-wo-004-blessdachild-2816s-projects.vercel.app"
   );
+  assert.equal(
+    phase3OriginFor("https://hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app"),
+    "https://hspos-phase3-git-portfolio-blessdachild-2816s-projects.vercel.app"
+  );
   assert.equal(phase3OriginFor("http://localhost:5173"), null);
   assert.equal(phase3OriginFor("https://hspos-phase3.vercel.app"), null);
   assert.equal(phase3OriginFor("https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app"), null);
@@ -109,6 +113,16 @@ test("keyboard focus remains visible on form controls", async () => {
   const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
   assert.match(source, /textarea:focus-visible/);
   assert.match(source, /outline: 2px solid \$\{C\.gold\} !important/);
+});
+
+test("portfolio release hides SMS setup and uses invite-code wording", async () => {
+  const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
+  assert.match(source, /PORTFOLIO_RELEASE/);
+  assert.match(source, /!PROFESSIONAL && !PORTFOLIO_RELEASE && <ReminderPreferences/);
+  assert.match(source, /screen === "phoneSetup" && !PORTFOLIO_RELEASE/);
+  assert.match(source, /if \(!phone \|\| PORTFOLIO_RELEASE\) return;/);
+  assert.match(source, /Invite code/);
+  assert.doesNotMatch(source, /Preview access code/);
 });
 
 test("completed dashboard keeps a private Phase 3 transfer path", async () => {

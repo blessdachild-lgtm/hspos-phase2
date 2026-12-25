@@ -1,4 +1,4 @@
-import { consumeSmsQuota, getRedis, validateTwilioSignature } from "./security.js";
+import { consumeSmsQuota, getRedis, smsEnabled, validateTwilioSignature } from "./security.js";
 
 const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"]);
 const START_WORDS = new Set(["START", "UNSTOP", "YES"]);
@@ -42,6 +42,9 @@ export default async function handler(req, res) {
   const from = typeof params.From === "string" ? params.From : "";
   const body = typeof params.Body === "string" ? params.Body.trim().toUpperCase() : "";
   res.setHeader("Content-Type", "text/xml");
+  if (!smsEnabled()) {
+    return res.status(200).send(twiml(""));
+  }
 
   try {
     const redis = getRedis();

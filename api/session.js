@@ -8,6 +8,7 @@ import {
   rateLimit,
   readSession,
   sessionCookie,
+  inviteDenied,
 } from "./security.js";
 
 export default async function handler(req, res) {
@@ -31,7 +32,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true });
   }
   if (!accessAuthorized(req)) {
-    return res.status(401).json({ error: "Access code required.", accessRequired: true });
+    return res.status(401).json(inviteDenied(req, "hspos_p2_session"));
   }
   const { token } = createSessionToken(secret);
   res.setHeader("Set-Cookie", sessionCookie(token));

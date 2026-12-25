@@ -62,6 +62,7 @@ function authedReq(token, body = {}) {
 test("session requires an access code before issuing a paid cookie", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.HS_POS_PAID_API_AUTH = "test-auth";
   process.env.VERCEL_ENV = "preview";
   globalThis.__hsposRedis = memoryRedis();
@@ -86,6 +87,7 @@ test("session requires an access code before issuing a paid cookie", async () =>
 test("registration cannot change another session's number or send custom SMS text", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.VERCEL_ENV = "preview";
   process.env.TWILIO_ACCOUNT_SID = "sid";
   process.env.TWILIO_AUTH_TOKEN = "token";
@@ -128,6 +130,7 @@ test("registration cannot change another session's number or send custom SMS tex
 test("off registration requires ownership verification and does not send a confirmation text", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.VERCEL_ENV = "preview";
   process.env.TWILIO_ACCOUNT_SID = "sid";
   process.env.TWILIO_AUTH_TOKEN = "token";
@@ -160,6 +163,7 @@ test("paid SMS paths stay closed when paid access is disabled", async () => {
   await registerPhone(authedReq(token, { phoneNumber: "5555550123", frequency: "daily", update: true }), res);
   assert.equal(res.statusCode, 503);
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
 });
 
 test("alternate-day schedule uses calendar days and assigned-module content stops after day 7", () => {
@@ -180,6 +184,8 @@ test("alternate-day schedule uses calendar days and assigned-module content stop
 });
 
 test("STOP is not acknowledged as successful when reminder storage fails", async () => {
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.TWILIO_AUTH_TOKEN = "twilio-token";
   const redis = memoryRedis();
   redis.hgetall = async () => { throw new Error("redis down"); };
@@ -205,6 +211,7 @@ test("STOP is not acknowledged as successful when reminder storage fails", async
 test("verifying an off registration does not send a confirmation text", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.VERCEL_ENV = "preview";
   const redis = memoryRedis();
   globalThis.__hsposRedis = redis;
@@ -233,6 +240,7 @@ test("verifying an off registration does not send a confirmation text", async ()
 test("a returning session can reclaim a verified number by re-verification and keep preferences", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.VERCEL_ENV = "preview";
   process.env.TWILIO_ACCOUNT_SID = "sid";
   process.env.TWILIO_AUTH_TOKEN = "token";
@@ -282,6 +290,7 @@ test("a returning session can reclaim a verified number by re-verification and k
 test("verification, confirmation, and reactivation all consume the aggregate SMS cap", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.VERCEL_ENV = "preview";
   process.env.TWILIO_ACCOUNT_SID = "sid";
   process.env.TWILIO_AUTH_TOKEN = "token";
@@ -314,6 +323,8 @@ test("verification, confirmation, and reactivation all consume the aggregate SMS
 });
 
 test("STOP still applies when the aggregate SMS cap is exhausted, and the reply is omitted", async () => {
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.TWILIO_AUTH_TOKEN = "twilio-token";
   const redis = memoryRedis();
   globalThis.__hsposRedis = redis;
@@ -350,6 +361,7 @@ test("STOP still applies when the aggregate SMS cap is exhausted, and the reply 
 test("first-time confirmation is deferred when the aggregate SMS cap is exhausted", async () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_SMS_ENABLED = "true";
   process.env.VERCEL_ENV = "preview";
   process.env.TWILIO_ACCOUNT_SID = "sid";
   process.env.TWILIO_AUTH_TOKEN = "token";
@@ -380,6 +392,57 @@ test("first-time confirmation is deferred when the aggregate SMS cap is exhauste
   assert.equal(res.body.smsSent, false);
   assert.equal(res.body.confirmationDeferred, true);
   assert.equal(sent, 0);
+});
+
+test("invalid and expired invite codes return distinct session errors", async () => {
+  process.env.HSPOS_API_SECRET = "test-secret";
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.HS_POS_PAID_API_AUTH = "test-auth";
+  process.env.VERCEL_ENV = "preview";
+  globalThis.__hsposRedis = memoryRedis();
+
+  const missing = mockRes();
+  await sessionHandler({
+    method: "POST",
+    headers: { origin: "https://hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app" },
+    body: {},
+  }, missing);
+  assert.equal(missing.statusCode, 401);
+  assert.equal(missing.body.error, "Invite code required.");
+
+  const invalid = mockRes();
+  await sessionHandler({
+    method: "POST",
+    headers: { origin: "https://hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app" },
+    body: { accessCode: "wrong-code" },
+  }, invalid);
+  assert.equal(invalid.statusCode, 401);
+  assert.equal(invalid.body.invalid, true);
+  assert.equal(invalid.body.error, "That invite code was not accepted.");
+
+  const expired = mockRes();
+  await sessionHandler({
+    method: "POST",
+    headers: {
+      origin: "https://hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app",
+      cookie: "hspos_p2_session=expired.token",
+    },
+    body: {},
+  }, expired);
+  assert.equal(expired.statusCode, 401);
+  assert.equal(expired.body.expired, true);
+  assert.match(expired.body.error, /expired/);
+});
+
+test("portfolio SMS stays closed unless SMS is explicitly enabled", async () => {
+  process.env.HSPOS_API_SECRET = "test-secret";
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  delete process.env.HS_POS_SMS_ENABLED;
+  process.env.VERCEL_ENV = "preview";
+  const { token } = createSessionToken("test-secret");
+  const res = mockRes();
+  await registerPhone(authedReq(token, { phoneNumber: "5555550123", frequency: "daily", moduleId: "state" }), res);
+  assert.equal(res.statusCode, 503);
 });
 
 test("daily job refuses to run without the cron secret", async () => {

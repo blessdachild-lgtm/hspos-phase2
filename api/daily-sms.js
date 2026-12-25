@@ -90,7 +90,7 @@ export default async function handler(req, res) {
   if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return res.status(401).json({ error: "Unauthorized" });
   }
-  if (process.env.HS_POS_PAID_API_ENABLED !== "true") {
+  if (process.env.HS_POS_PAID_API_ENABLED !== "true" || process.env.HS_POS_SMS_ENABLED !== "true") {
     return res.status(503).json({ error: "SMS is unavailable." });
   }
 

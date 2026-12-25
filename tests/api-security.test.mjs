@@ -21,6 +21,7 @@ test("phase 2 session tokens verify and reject tampering", () => {
 test("phase 2 origin checks stay exact", () => {
   process.env.VERCEL_ENV = "preview";
   assert.equal(originAllowed({ headers: { origin: "https://hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app" } }), true);
+  assert.equal(originAllowed({ headers: { origin: "https://hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app" } }), true);
   assert.equal(originAllowed({ headers: { origin: "https://hspos-phase2.vercel.app" } }), false);
   process.env.VERCEL_ENV = "production";
   assert.equal(originAllowed({ headers: { origin: "https://hspos-phase2.vercel.app" } }), true);

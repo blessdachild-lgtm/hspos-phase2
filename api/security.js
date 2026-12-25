@@ -10,6 +10,7 @@ function allowedPhase2Origins() {
     origins.add("https://hspos-phase2.vercel.app");
   } else {
     origins.add("https://hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app");
+    origins.add("https://hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app");
     if (process.env.VERCEL_URL) origins.add(`https://${process.env.VERCEL_URL}`);
   }
   return origins;
@@ -121,6 +122,26 @@ function paidApiEnabled() {
   return process.env.HS_POS_PAID_API_ENABLED === "true";
 }
 
+function smsEnabled() {
+  return paidApiEnabled() && process.env.HS_POS_SMS_ENABLED === "true";
+}
+
+function sessionCookiePresent(req, cookieName) {
+  const cookie = typeof req.headers?.cookie === "string" ? req.headers.cookie : "";
+  return cookie.split(";").map((part) => part.trim()).some((part) => part.startsWith(`${cookieName}=`));
+}
+
+function inviteDenied(req, cookieName) {
+  const provided = requestAccessCode(req);
+  if (provided) {
+    return { error: "That invite code was not accepted.", accessRequired: true, invalid: true };
+  }
+  if (sessionCookiePresent(req, cookieName)) {
+    return { error: "Your invite session expired. Enter the invite code again.", accessRequired: true, expired: true };
+  }
+  return { error: "Invite code required.", accessRequired: true };
+}
+
 function accessCode() {
   if (typeof process.env.HS_POS_ACCESS_CODE === "string" && process.env.HS_POS_ACCESS_CODE) {
     return process.env.HS_POS_ACCESS_CODE;
@@ -188,6 +209,8 @@ module.exports = {
   rateLimit,
   bodyTooLarge,
   paidApiEnabled,
+  smsEnabled,
+  inviteDenied,
   requireCronSecret,
   validateTwilioSignature,
   accessCode,

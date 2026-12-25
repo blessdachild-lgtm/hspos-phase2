@@ -332,6 +332,10 @@ function saveMicroCheckin(moduleId, word) {
 
 const STORAGE_KEY = PROFESSIONAL ? "hspos_phase2_professional_v1" : "hspos_phase2_v1";
 const VALID_MODULES = ["state", "identity", "decision", "calibration"];
+const PORTFOLIO_RELEASE = typeof window !== "undefined" && (
+  window.location.hostname === "hspos-phase2-git-portfolio-blessdachild-2816s-projects.vercel.app" ||
+  ((window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") && new URLSearchParams(window.location.search).get("portfolio") === "1")
+);
 
 function getModuleFromUrl() {
   if (typeof window === "undefined") return "state";
@@ -443,7 +447,7 @@ function loadSmsFrequency() {
 
 async function updateSmsFrequency(frequency) {
   const phone = loadUserPhone();
-  if (!phone) return false;
+  if (!phone || PORTFOLIO_RELEASE) return false;
   try {
     await ensureApiSession();
     const res = await fetch("/api/register-phone", {
@@ -469,10 +473,12 @@ async function updateSmsFrequency(frequency) {
 let paidAccessCode = "";
 let accessCodeWaiters = [];
 
-function requestAccessCode() {
+function requestAccessCode(detail = {}) {
   return new Promise((resolve) => {
     accessCodeWaiters.push(resolve);
-    if (typeof window !== "undefined") window.dispatchEvent(new Event("hspos-access-required"));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("hspos-access-required", { detail }));
+    }
   });
 }
 
@@ -492,8 +498,9 @@ async function ensureApiSession() {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && data.accessRequired) {
-    const entered = await requestAccessCode();
-    if (!entered) throw new Error("Access code required.");
+    paidAccessCode = "";
+    const entered = await requestAccessCode({ error: data.error || "Invite code required.", expired: data.expired === true, invalid: data.invalid === true });
+    if (!entered) throw new Error(data.error || "Invite code required.");
     return ensureApiSession();
   }
   if (!response.ok) throw new Error(data.error || "SMS is unavailable.");
@@ -502,8 +509,12 @@ async function ensureApiSession() {
 function AccessCodeGate() {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState("");
+  const [message, setMessage] = useState("Enter the invite code to continue.");
   useEffect(() => {
-    const show = () => setOpen(true);
+    const show = (event) => {
+      setMessage(event.detail?.error || "Enter the invite code to continue.");
+      setOpen(true);
+    };
     window.addEventListener("hspos-access-required", show);
     return () => window.removeEventListener("hspos-access-required", show);
   }, []);
@@ -520,8 +531,9 @@ function AccessCodeGate() {
         style={{ width: "100%", maxWidth: "420px", background: C.surface, border: `2px solid ${C.border}`, padding: "24px" }}
       >
         <label htmlFor="hspos-access-code" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "11px", letterSpacing: "0.15em", textTransform: "uppercase", color: C.muted, marginBottom: "10px" }}>
-          Preview access code
+          Invite code
         </label>
+        <p style={{ color: C.muted, fontSize: "14px", lineHeight: 1.6, marginBottom: "12px" }}>{message}</p>
         <input
           id="hspos-access-code"
           type="password"
@@ -540,7 +552,7 @@ function AccessCodeGate() {
 }
 
 async function updateUserDayIndex(phone, moduleId, dayIndex) {
-  if (!phone) return;
+  if (!phone || PORTFOLIO_RELEASE) return;
   try {
     await ensureApiSession();
     await fetch("/api/register-phone", {
@@ -1296,7 +1308,7 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
           }}>
             Your diagnostic assigned the correction arc below. Modules that were not assigned are shown for context and are not required for completion.
           </div>
-          {!PROFESSIONAL && <ReminderPreferences />}
+          {!PROFESSIONAL && !PORTFOLIO_RELEASE && <ReminderPreferences />}
           {MODULES.map((mod, i) => {
             const done = completedModules.includes(mod.id);
             const assigned = assignedModules.includes(mod.id);
@@ -2927,7 +2939,7 @@ export default function HSPOSPhase2() {
   }, []);
 
   const handleEnter = useCallback(() => {
-    if (!PROFESSIONAL && !loadUserPhone()) {
+    if (!PROFESSIONAL && !PORTFOLIO_RELEASE && !loadUserPhone()) {
       setScreen("phoneSetup");
     } else {
       setScreen("dashboard");
@@ -2970,7 +2982,7 @@ export default function HSPOSPhase2() {
   }
   let view = <ModuleSelect primaryModule={primaryModule} assignedModules={assignedModules} completedModules={completedModules} onSelect={handleSelectModule} onViewCard={() => setScreen("referenceCard")} onFullReset={handleFullReset} />;
   if (screen === "entry") view = <EntryScreen onEnter={handleEnter} />;
-  else if (screen === "phoneSetup") view = <PhoneSetupScreen onComplete={handlePhoneSetupComplete} />;
+  else if (screen === "phoneSetup" && !PORTFOLIO_RELEASE) view = <PhoneSetupScreen onComplete={handlePhoneSetupComplete} />;
   else if (screen === "referenceCard") view = <ReferenceCardScreen assignedModules={assignedModules} onBack={() => setScreen("dashboard")} />;
   else if (activeModule) {
     const isInstalled = completedModules.includes(activeModule);
