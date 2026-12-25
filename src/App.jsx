@@ -373,9 +373,15 @@ function loadSmsFrequency() {
 }
 
 async function ensureApiSession() {
+  const headers = {};
+  try {
+    const paidAuth = sessionStorage.getItem("hspos_paid_auth");
+    if (paidAuth) headers.Authorization = `Bearer ${paidAuth}`;
+  } catch {}
   const response = await fetch("/api/session", {
     method: "POST",
     credentials: "include",
+    headers,
   });
   if (!response.ok) throw new Error("SMS is unavailable.");
 }

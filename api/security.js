@@ -1,9 +1,8 @@
 const crypto = require("node:crypto");
+const { Redis } = require("@upstash/redis");
 
 const COOKIE_NAME = "hspos_p2_session";
 const SESSION_TTL_SEC = 8 * 60 * 60;
-const buckets = globalThis.__hsposP2RateLimit || new Map();
-globalThis.__hsposP2RateLimit = buckets;
 
 function allowedPhase2Origins() {
   const origins = new Set();
@@ -41,6 +40,22 @@ function apiSecret() {
   return typeof process.env.HSPOS_API_SECRET === "string" ? process.env.HSPOS_API_SECRET : "";
 }
 
+function paidAuthSecret() {
+  return typeof process.env.HS_POS_PAID_API_AUTH === "string" ? process.env.HS_POS_PAID_API_AUTH : "";
+}
+
+function safeEqual(left, right) {
+  const a = Buffer.from(String(left));
+  const b = Buffer.from(String(right));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function requestAuthorized(req) {
+  const secret = paidAuthSecret();
+  const header = typeof req.headers?.authorization === "string" ? req.headers.authorization : "";
+  return Boolean(secret) && safeEqual(header, `Bearer ${secret}`);
+}
+
 function sign(secret, body) {
   return crypto.createHmac("sha256", secret).update(body).digest("base64url");
 }
@@ -50,6 +65,7 @@ function createSessionToken(secret, now = Date.now()) {
     sid: crypto.randomBytes(16).toString("hex"),
     iat: now,
     exp: now + SESSION_TTL_SEC * 1000,
+    auth: "paid",
   };
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   return { token: `${body}.${sign(secret, body)}`, payload };
@@ -63,12 +79,10 @@ function readSession(req, secret, now = Date.now()) {
   const [body, signature] = token.split(".");
   if (!body || !signature) return null;
   const expected = sign(secret, body);
-  const left = Buffer.from(signature);
-  const right = Buffer.from(expected);
-  if (left.length !== right.length || !crypto.timingSafeEqual(left, right)) return null;
+  if (!safeEqual(signature, expected)) return null;
   try {
     const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-    if (!payload?.sid || !payload?.exp || payload.exp < now) return null;
+    if (!payload?.sid || !payload?.exp || payload.exp < now || payload.auth !== "paid") return null;
     return payload;
   } catch {
     return null;
@@ -79,15 +93,18 @@ function sessionCookie(token) {
   return `${COOKIE_NAME}=${token}; Path=/; Max-Age=${SESSION_TTL_SEC}; HttpOnly; Secure; SameSite=Strict`;
 }
 
-function rateLimit(key, limit, windowMs, now = Date.now()) {
-  const current = buckets.get(key);
-  if (!current || current.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
+async function rateLimit(key, limit, windowMs) {
+  try {
+    const redis = Redis.fromEnv();
+    const redisKey = `hspos:rl:${key}`;
+    const count = await redis.incr(redisKey);
+    if (count === 1) {
+      await redis.expire(redisKey, Math.max(1, Math.ceil(windowMs / 1000)));
+    }
+    return count <= limit;
+  } catch {
+    return false;
   }
-  if (current.count >= limit) return false;
-  current.count += 1;
-  return true;
 }
 
 function bodyTooLarge(req, maxBytes) {
@@ -101,7 +118,7 @@ function bodyTooLarge(req, maxBytes) {
 }
 
 function paidApiEnabled() {
-  return process.env.HS_POS_PAID_API_ENABLED !== "false";
+  return process.env.HS_POS_PAID_API_ENABLED === "true";
 }
 
 function requireCronSecret(req) {
@@ -116,6 +133,8 @@ module.exports = {
   originAllowed,
   clientIp,
   apiSecret,
+  paidAuthSecret,
+  requestAuthorized,
   createSessionToken,
   readSession,
   sessionCookie,
