@@ -409,23 +409,40 @@ async function updateUserDayIndex(phone, moduleId, dayIndex) {
   } catch(e) {}
 }
 
+// These counts are self-reported, not independent proof of behavior.
+function validDecisionCounts(evidence) {
+  return !!evidence && Number.isSafeInteger(evidence.seen) &&
+    Number.isSafeInteger(evidence.acted) && evidence.seen >= 0 &&
+    evidence.acted >= 0 && evidence.acted <= evidence.seen;
+}
+function decisionGatePassed(evidence) {
+  return validDecisionCounts(evidence) && evidence.seen > 0 &&
+    evidence.acted === evidence.seen;
+}
+function parseDecisionCounts(seen, acted) {
+  if (!/^\d+$/.test(seen) || !/^\d+$/.test(acted)) return null;
+  const evidence = { seen: Number(seen), acted: Number(acted) };
+  return validDecisionCounts(evidence) ? evidence : null;
+}
+
 function loadModuleProgress(moduleId) {
   const state = loadState();
   if (!state || !state.modules || !state.modules[moduleId]) {
-    return { completedDays: [], logs: {} };
+    return { completedDays: [], logs: {}, decisionEvidence: null };
   }
   const m = state.modules[moduleId];
   return {
     completedDays: Array.isArray(m.completedDays) ? m.completedDays : [],
     logs: (m.logs && typeof m.logs === "object") ? m.logs : {},
+    decisionEvidence: validDecisionCounts(m.decisionEvidence) ? m.decisionEvidence : null,
   };
 }
 
-function saveModuleProgress(moduleId, completedDays, logs) {
+function saveModuleProgress(moduleId, completedDays, logs, decisionEvidence) {
   const state = loadState() || { modules: {}, completedModules: [] };
   if (!state.modules) state.modules = {};
   const existing = state.modules[moduleId] || {};
-  state.modules[moduleId] = { ...existing, completedDays, logs };
+  state.modules[moduleId] = { ...existing, completedDays, logs, decisionEvidence };
   saveState(state);
 }
 
@@ -1195,17 +1212,21 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
 }
 
 // Day View Screen
-function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onAdvance, quickLogCount }) {
+function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onAdvance, quickLogCount, decisionEvidence }) {
   const dayData = mod.days[dayIndex];
   const [log, setLog] = useState(existingLog || "");
-  const [saved, setSaved] = useState(!!existingLog);
+  const requiresCounts = mod.id === "decision" && dayIndex === 6;
+  const [seen, setSeen] = useState(requiresCounts && decisionEvidence ? String(decisionEvidence.seen) : "");
+  const [acted, setActed] = useState(requiresCounts && decisionEvidence ? String(decisionEvidence.acted) : "");
+  const counts = parseDecisionCounts(seen, acted);
+  const [saved, setSaved] = useState(!!existingLog && (!requiresCounts || validDecisionCounts(decisionEvidence)));
   const [showDayClose, setShowDayClose] = useState(false);
   const [showQuickLog, setShowQuickLog] = useState(false);
   const [quickReason, setQuickReason] = useState(null);
   const [quickNote, setQuickNote] = useState("");
   const isLastDay = dayIndex === 6;
   const currentPhase = mod.phases.find(p => p.days.includes(dayData.day));
-  const canSubmit = log.trim().length > 0;
+  const canSubmit = log.trim().length > 0 && (!requiresCounts || counts !== null);
   const presenceMessage = PRESENCE_MESSAGES[mod.id]?.[dayIndex] || "";
   const milestone = TRANSFORMATION_MILESTONES[mod.id]?.[dayIndex] || "";
 
@@ -1215,10 +1236,11 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
 
   const handleSubmit = useCallback(() => {
     saveLastActivity(mod.id);
-    onLog(dayIndex, log);
+    if (!canSubmit) return;
+    onLog(dayIndex, log, requiresCounts ? counts : undefined);
     setSaved(true);
     setShowDayClose(true);
-  }, [dayIndex, log, onLog, mod.id]);
+  }, [dayIndex, log, onLog, mod.id, canSubmit, requiresCounts, counts]);
 
   const handleDayCloseConfirm = useCallback(() => {
     onAdvance(dayIndex);
@@ -1293,6 +1315,13 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
             {dayData.content}
           </div>
 
+          {!dayData.mirpIntro && /\b(A52|MIRP)\b/.test(dayData.content) && (
+            <details style={{ background: C.surface, border: `1px solid ${C.border}`, padding: "16px", marginBottom: "24px", color: C.muted, lineHeight: 1.65 }}>
+              <summary style={{ cursor: "pointer", color: C.text }}>Protocol reference: A52 and MIRP</summary>
+              <p><strong>A52:</strong> One 12-second breathing cycle, 5 seconds in, 5 seconds out, 2-second pause. Breathe normally if uncomfortable.</p>
+              <p><strong>MIRP:</strong> Mid-Interaction Reset Protocol — Notice the shift, Downshift, Anchor to observable facts, Move with one appropriate action.</p>
+            </details>
+          )}
           {/* MIRP Definition Block — shown only on first introduction */}
           {dayData.mirpIntro && (
             <div style={{ background: C.surface, border: `2px solid ${mod.colorBorder}`, borderLeft: `4px solid ${mod.color}`, padding: "22px 26px", marginBottom: "36px" }}>
@@ -1359,6 +1388,19 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
             </div>
           )}
 
+          {requiresCounts && !showQuickLog && (
+            <fieldset style={{ border: `2px solid ${C.border}`, padding: "18px", color: C.text, marginBottom: "24px" }}>
+              <legend>Day 7 accountability counts</legend>
+              <p style={{ color: C.muted, lineHeight: 1.5 }}>Report only valid opportunities you actually encountered. An honest missed opportunity is useful data, not a failure of character.</p>
+              <label style={{ display: "block", margin: "12px 0" }}>Valid openings seen
+                <input type="number" min="0" step="1" inputMode="numeric" value={seen} onChange={e => {setSeen(e.target.value);setSaved(false);}} style={{ display: "block", width: "100%", padding: "10px", background: C.bg, color: C.text, border: `1px solid ${C.border}` }}/>
+              </label>
+              <label style={{ display: "block", margin: "12px 0" }}>Valid openings acted on
+                <input type="number" min="0" step="1" inputMode="numeric" value={acted} onChange={e => {setActed(e.target.value);setSaved(false);}} style={{ display: "block", width: "100%", padding: "10px", background: C.bg, color: C.text, border: `1px solid ${C.border}` }}/>
+              </label>
+              <p role="status" style={{ color: counts && decisionGatePassed(counts) ? C.done : C.muted }}>{counts ? `${counts.acted}/${counts.seen} acted on; ${counts.seen - counts.acted} missed.` : "Enter whole nonnegative counts. Acted on cannot exceed seen."}</p>
+            </fieldset>
+          )}
           {/* Quick Log Panel */}
           {showQuickLog && (
             <div style={{ background: C.surface, border: `2px solid ${C.border}`, borderLeft: `4px solid ${C.dim}`, padding: "22px 24px", marginBottom: "24px" }}>
@@ -1416,7 +1458,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
           )}
           {!showQuickLog && !canSubmit && (
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "12px", color: C.dim, textAlign: "center", padding: "16px 0" }}>
-              Add your rep log above to continue.
+              {requiresCounts ? "Add your rep log and valid accountability counts above." : "Add your rep log above to continue."}
             </div>
           )}
           {showQuickLog && quickReason && quickNote.trim().length >= 5 && (
@@ -1431,7 +1473,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
 }
 
 // Gate Screen
-function GateScreen({ mod, logs, onPass, onRetry }) {
+function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
   const day6Log = logs?.[5] || "";
   const day7Log = logs?.[6] || "";
 
@@ -1477,7 +1519,7 @@ function GateScreen({ mod, logs, onPass, onRetry }) {
       checklist: {
         repsComplete: "I completed the required Day 6 and Day 7 reps.",
         protocolExecuted: "I moved on valid openings using the preloaded trigger.",
-        outcomeHonored: "I can identify at least one window where I moved on time.",
+        outcomeHonored: "My Day 7 counts reflect every valid opening, and I acted on each one.",
         loggedHonestly: "My logs capture real openings and whether I acted.",
       },
     },
@@ -1495,7 +1537,10 @@ function GateScreen({ mod, logs, onPass, onRetry }) {
     },
   }[mod.id];
 
+  const decisionPass = mod.id !== "decision" || decisionGatePassed(decisionEvidence);
+  const completeLogs = [0,1,2,3,4,5,6].every(i => typeof logs?.[i] === "string" && logs[i].trim()) && !/^\[QUICK LOG/.test(day6Log) && !/^\[QUICK LOG/.test(day7Log);
   const canPass =
+    completeLogs && decisionPass &&
     evidenceSignature.trim().length >= 10 &&
     evidenceAction.trim().length >= 10 &&
     Object.values(checks).every(Boolean);
@@ -1659,7 +1704,11 @@ function GateScreen({ mod, logs, onPass, onRetry }) {
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "14px", alignItems: "center" }}>
-            <BtnPrimary onClick={onPass} disabled={!canPass} full>
+            {!completeLogs && <p role="status" style={{ color: C.gold }}>All seven logs and full Day 6 and Day 7 reps are required.</p>}
+            {mod.id === "decision" && <p role="status" style={{ color: decisionPass ? C.done : C.gold, lineHeight: 1.6 }}>
+              {validDecisionCounts(decisionEvidence) ? `Day 7: ${decisionEvidence.acted} of ${decisionEvidence.seen} valid openings acted on. ${decisionPass ? "Reported counts meet the criterion." : "More practice required: at least one valid opening and no missed openings are required."}` : "Day 7 structured counts are missing. Return to Day 7 and log them."}
+            </p>}
+            <BtnPrimary onClick={() => { if (canPass) onPass(); }} disabled={!canPass} full>
               Submit Gate Evidence
             </BtnPrimary>
             <BtnSecondary onClick={onRetry} full>
@@ -1668,7 +1717,7 @@ function GateScreen({ mod, logs, onPass, onRetry }) {
           </div>
 
           <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "12px", color: C.dim, marginTop: "28px", lineHeight: 1.6 }}>
-            Progression requires evidence, not momentum.
+            Progression checks self-reported records for completeness and consistency, not independently verified behavior.
           </div>
         </div>
       </Wrap>
@@ -1763,7 +1812,7 @@ function SynthesisScreen({ mod, logs, onContinue, journeyComplete }) {
                 System Verdict
               </div>
               <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", letterSpacing: "0.15em", textTransform: "uppercase", color: C.done, background: C.doneDim, border: `1px solid ${C.doneBorder}`, padding: "4px 12px" }}>
-                Evidence Sufficient · {logCount}/7 Days Logged
+                Self-reported logs complete · {logCount}/7 Days Logged
               </div>
             </div>
             <div style={{ fontFamily: "'DM Serif Display', serif", fontSize: "clamp(20px, 3vw, 26px)", color: C.text, lineHeight: 1.4, marginBottom: "20px", fontWeight: 400 }}>
@@ -1777,7 +1826,7 @@ function SynthesisScreen({ mod, logs, onContinue, journeyComplete }) {
           </div>
 
           <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, marginBottom: "40px", paddingLeft: "4px" }}>
-            {logCount === 7 ? "All seven days logged. Full behavioral record confirmed." : `${logCount} of 7 days logged.`}
+            {logCount === 7 ? "All seven days have self-reported logs." : `${logCount} of 7 days logged.`}
           </div>
 
           {/* Direction */}
@@ -1919,7 +1968,7 @@ function CompletionScreen({ mod, onContinue, onViewCard, journeyComplete, assign
             </div>
             {completedAt && (
               <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, marginBottom: "20px" }}>
-                Evidence confirmed · {formatCompletionDate(completedAt)}
+                Self-reported gate completed · {formatCompletionDate(completedAt)}
               </div>
             )}
           </div>
@@ -2137,7 +2186,7 @@ function InstalledModuleView({ moduleId, onBack, onReRun }) {
             <div style={{ width: "44px", height: "44px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", background: C.doneDim, border: `2px solid ${C.done}`, color: C.done, fontSize: "22px" }}>✓</div>
             <div>
               <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "12px", letterSpacing: "0.25em", textTransform: "uppercase", color: C.done }}>Marked Installed</div>
-              {completedAt && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, marginTop: "4px" }}>Evidence confirmed · {formatCompletionDate(completedAt)}</div>}
+              {completedAt && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, marginTop: "4px" }}>Self-reported gate completed · {formatCompletionDate(completedAt)}</div>}
             </div>
           </div>
 
@@ -2204,6 +2253,7 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
   const [currentDay, setCurrentDay] = useState(null);
   const [completedDays, setCompletedDays] = useState(initial.completedDays);
   const [logs, setLogs] = useState(initial.logs);
+  const [decisionEvidence, setDecisionEvidence] = useState(initial.decisionEvidence);
   const [view, setView] = useState("overview");
   const [quickLogCount, setQuickLogCount] = useState(() => loadQuickLogCount(moduleId));
   const [showMicroCheckin, setShowMicroCheckin] = useState(false);
@@ -2215,11 +2265,12 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
   const isHardReset = daysSince > 21 && completedDays.length > 0;
 
   useEffect(() => {
-    saveModuleProgress(moduleId, completedDays, logs);
-  }, [moduleId, completedDays, logs]);
+    saveModuleProgress(moduleId, completedDays, logs, decisionEvidence);
+  }, [moduleId, completedDays, logs, decisionEvidence]);
 
-  const handleLog = useCallback((dayIdx, text) => {
+  const handleLog = useCallback((dayIdx, text, counts) => {
     setLogs(prev => ({ ...prev, [dayIdx]: text }));
+    if (moduleId === "decision" && dayIdx === 6) setDecisionEvidence(validDecisionCounts(counts) ? counts : null);
     saveLastActivity(moduleId);
     // Mark day complete immediately when log is saved — not gated on close screen
     setCompletedDays(prev => {
@@ -2305,7 +2356,7 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
   if (view === "referenceCard") return <ReferenceCardScreen assignedModules={assignedModules} onBack={() => { onComplete(moduleId); onBack(); }} />;
   if (view === "retry") return <RetryScreen mod={mod} logs={logs} onBack={() => setView("overview")} />;
   if (view === "synthesis") return <SynthesisScreen mod={mod} logs={logs} journeyComplete={journeyComplete} onContinue={() => setView("completion")} />;
-  if (view === "gate") return <GateScreen mod={mod} logs={logs} onPass={() => {
+  if (view === "gate") return <GateScreen mod={mod} logs={logs} decisionEvidence={decisionEvidence} onPass={() => {
     saveModuleCompletion(moduleId);
     // Write next module Day 0 to Upstash immediately on gate pass
     // This fires before synthesis/completion screens — no navigation required
@@ -2315,7 +2366,7 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
     if (phone && nextModule) updateUserDayIndex(phone, nextModule.id, 0);
     setView("synthesis");
   }} onRetry={() => setView("retry")} />;
-  if (currentDay !== null) return <DayView key={currentDay} mod={mod} dayIndex={currentDay} existingLog={logs[currentDay]} completedDays={completedDays} onLog={handleLog} onBack={() => setCurrentDay(null)} onAdvance={handleAdvance} quickLogCount={quickLogCount} />;
+  if (currentDay !== null) return <DayView key={currentDay} mod={mod} dayIndex={currentDay} existingLog={logs[currentDay]} completedDays={completedDays} onLog={handleLog} onBack={() => setCurrentDay(null)} onAdvance={handleAdvance} quickLogCount={quickLogCount} decisionEvidence={decisionEvidence} />;
 
   return (
     <div style={{ minHeight: "100vh", width: "100%", background: C.bg }}>
