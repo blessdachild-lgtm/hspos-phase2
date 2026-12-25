@@ -473,6 +473,9 @@ function saveModuleCompletion(moduleId) {
   if (!state.modules) state.modules = {};
   if (!state.modules[moduleId]) state.modules[moduleId] = { completedDays: [], logs: {} };
   state.modules[moduleId].completedAt = new Date().toISOString();
+  // Persist the gate result and completion index together. The user can open
+  // Phase 3 from the completion screen without ever returning to the dashboard.
+  state.completedModules = [...new Set([...(Array.isArray(state.completedModules) ? state.completedModules : []), moduleId])];
   saveState(state);
 }
 
