@@ -7,7 +7,7 @@ import {
   paidApiEnabled,
   rateLimit,
   readSession,
-} from "./security.mjs";
+} from "./security.js";
 
 const redis = Redis.fromEnv();
 const phoneRegex = /^\+1\d{10}$/;

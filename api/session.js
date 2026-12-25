@@ -5,7 +5,7 @@ import {
   originAllowed,
   rateLimit,
   sessionCookie,
-} from "./security.mjs";
+} from "./security.js";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {

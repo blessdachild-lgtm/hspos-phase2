@@ -5,7 +5,7 @@ import {
   originAllowed,
   readSession,
   requireCronSecret,
-} from "../api/security.mjs";
+} from "../api/security.js";
 
 test("phase 2 session tokens verify and reject tampering", () => {
   process.env.HSPOS_API_SECRET = "test-secret";
