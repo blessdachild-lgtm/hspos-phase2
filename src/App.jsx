@@ -531,7 +531,7 @@ function AccessCodeGate() {
           style={{ width: "100%", background: C.bg, border: `2px solid ${C.border}`, color: C.text, padding: "12px 14px", marginBottom: "16px" }}
         />
         <div style={{ display: "flex", gap: "10px" }}>
-          <BtnPrimary type="submit">Continue →</BtnPrimary>
+          <BtnPrimary type="submit">Continue</BtnPrimary>
           <button type="button" onClick={() => { submitAccessCode(""); setCode(""); setOpen(false); }} style={{ background: "transparent", border: `2px solid ${C.border}`, color: C.muted, padding: "12px 24px", cursor: "pointer" }}>Cancel</button>
         </div>
       </form>
