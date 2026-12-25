@@ -5,7 +5,7 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite",
-    "test": "node --test tests/evidence-and-handoff.test.mjs"
+    "test": "node --test tests/evidence-and-handoff.test.mjs tests/api-security.test.mjs"
   },
   "dependencies": {
     "react": "^18.2.0",
