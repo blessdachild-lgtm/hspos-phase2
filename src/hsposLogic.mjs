@@ -21,12 +21,22 @@ export function isBlankEvidence(value) {
   return typeof value !== "string" || value.trim().length === 0;
 }
 
+export function isMeaningfulEvidence(value, minLength = 12) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed.length < minLength) return false;
+  const compact = trimmed.replace(/\s+/g, "");
+  if (/^(.)\1+$/.test(compact)) return false;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  return words.length >= 2 || trimmed.length >= 20;
+}
+
 export function trimLogText(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
 export function gateLogsComplete(logs) {
-  const complete = [0, 1, 2, 3, 4, 5, 6].every((i) => typeof logs?.[i] === "string" && logs[i].trim());
+  const complete = [0, 1, 2, 3, 4, 5, 6].every((i) => isMeaningfulEvidence(logs?.[i], 12));
   const day6 = typeof logs?.[5] === "string" ? logs[5].trim() : "";
   const day7 = typeof logs?.[6] === "string" ? logs[6].trim() : "";
   return complete && !/^\[QUICK LOG/.test(day6) && !/^\[QUICK LOG/.test(day7);
@@ -35,8 +45,8 @@ export function gateLogsComplete(logs) {
 export function gateEvidenceReady({ logs, decisionEvidence, moduleId, evidenceSignature, evidenceAction, checks }) {
   const completeLogs = gateLogsComplete(logs);
   const decisionPass = moduleId !== "decision" || decisionGatePassed(decisionEvidence);
-  const signatureOk = typeof evidenceSignature === "string" && evidenceSignature.trim().length >= 10;
-  const actionOk = typeof evidenceAction === "string" && evidenceAction.trim().length >= 10;
+  const signatureOk = isMeaningfulEvidence(evidenceSignature, 10);
+  const actionOk = isMeaningfulEvidence(evidenceAction, 10);
   const checksOk = checks && typeof checks === "object" && Object.values(checks).every(Boolean);
   return {
     completeLogs,
@@ -57,6 +67,19 @@ export function phase3HandoffUrl(origin, operatingContext) {
   if (!origin) return null;
   const context = operatingContext === "professional" ? "professional" : "social";
   return `${origin}/?handoff=1&context=${context}`;
+}
+
+export function parsePhase2State(raw) {
+  if (raw == null || raw === "") return { status: "empty", state: null };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { status: "corrupt", state: null };
+    }
+    return { status: "ok", state: parsed };
+  } catch {
+    return { status: "corrupt", state: null };
+  }
 }
 
 export function handoffUrlContainsPrivateContent(url) {

@@ -1,7 +1,6 @@
-import { Redis } from "@upstash/redis";
+import { getRedis } from "./security.js";
 import { validateTwilioSignature } from "./security.js";
 
-const redis = Redis.fromEnv();
 const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"]);
 const START_WORDS = new Set(["START", "UNSTOP", "YES"]);
 
@@ -46,6 +45,7 @@ export default async function handler(req, res) {
   res.setHeader("Content-Type", "text/xml");
 
   try {
+    const redis = getRedis();
     if (from && STOP_WORDS.has(body)) {
       const existing = await redis.hgetall(`user:${from}`);
       if (existing) {
@@ -56,12 +56,16 @@ export default async function handler(req, res) {
     if (from && START_WORDS.has(body)) {
       const existing = await redis.hgetall(`user:${from}`);
       if (existing) {
-        await redis.hset(`user:${from}`, { ...existing, active: true, frequency: existing.frequency === "off" ? "daily" : existing.frequency });
+        await redis.hset(`user:${from}`, {
+          ...existing,
+          active: true,
+          frequency: existing.frequency === "off" ? "daily" : existing.frequency,
+        });
       }
       return res.status(200).send(twiml("HS-POS reminders are active again."));
     }
     return res.status(200).send(twiml(""));
   } catch {
-    return res.status(200).send(twiml(""));
+    return res.status(503).send(twiml("HS-POS could not update reminder status. Please retry."));
   }
 }

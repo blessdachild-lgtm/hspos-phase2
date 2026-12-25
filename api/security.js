@@ -121,6 +121,38 @@ function paidApiEnabled() {
   return process.env.HS_POS_PAID_API_ENABLED === "true";
 }
 
+function accessCode() {
+  if (typeof process.env.HS_POS_ACCESS_CODE === "string" && process.env.HS_POS_ACCESS_CODE) {
+    return process.env.HS_POS_ACCESS_CODE;
+  }
+  return typeof process.env.HS_POS_PAID_API_AUTH === "string" ? process.env.HS_POS_PAID_API_AUTH : "";
+}
+
+function requestAccessCode(req) {
+  const bodyCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
+  if (bodyCode) return bodyCode;
+  const header = typeof req.headers?.authorization === "string" ? req.headers.authorization : "";
+  return header.startsWith("Bearer ") ? header.slice(7) : "";
+}
+
+function accessAuthorized(req) {
+  const expected = accessCode();
+  const provided = requestAccessCode(req);
+  return Boolean(expected) && Boolean(provided) && safeEqual(provided, expected);
+}
+
+function getRedis() {
+  return globalThis.__hsposRedis || Redis.fromEnv();
+}
+
+function hashSecret(secret, value) {
+  return crypto.createHmac("sha256", secret).update(String(value)).digest("hex");
+}
+
+async function incrementUsage(key, limit, windowMs) {
+  return rateLimit(key, limit, windowMs);
+}
+
 function requireCronSecret(req) {
   const secret = process.env.CRON_SECRET;
   const authHeader = req.headers?.authorization;
@@ -152,4 +184,9 @@ module.exports = {
   paidApiEnabled,
   requireCronSecret,
   validateTwilioSignature,
+  accessCode,
+  accessAuthorized,
+  getRedis,
+  hashSecret,
+  incrementUsage,
 };

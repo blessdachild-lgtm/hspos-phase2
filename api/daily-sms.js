@@ -1,13 +1,6 @@
-// api/daily-sms.js
-// Vercel Cron Job — runs at 8AM daily
-// Reads all registered users from Upstash Redis
-// Sends protocol-specific SMS to each user regardless of app open status
+import { getRedis, rateLimit } from "./security.js";
+import { reminderUrl } from "./sms-templates.js";
 
-import { Redis } from '@upstash/redis';
-
-const redis = Redis.fromEnv();
-
-// Protocol presence messages — matches PRESENCE_MESSAGES in App.jsx
 const PRESENCE_MESSAGES = {
   state: [
     "You're not trying to feel calmer today. You're teaching your body a repeatable baseline. Whether it works or not is irrelevant. Run the cycle.",
@@ -61,36 +54,41 @@ const DAY_TITLES = {
   calibration: ["Inflation Audit", "Signal Vocabulary Installation", "Observation-Only Rep", "Live Read With Discount", "The Yellow Test", "Advance Timing Rep", "Clean Exit Test"],
 };
 
-const MODULES_ORDER = ['state', 'identity', 'decision', 'calibration'];
+export function utcDateStamp(value = new Date()) {
+  return new Date(value).toISOString().slice(0, 10);
+}
 
-function buildMessage(moduleId, dayIndex) {
-  let mod = moduleId || 'state';
-  let day = Math.min(dayIndex || 0, 6);
+export function calendarDaysBetween(earlier, later = new Date()) {
+  const start = Date.parse(`${utcDateStamp(earlier)}T00:00:00.000Z`);
+  const end = Date.parse(`${utcDateStamp(later)}T00:00:00.000Z`);
+  return Math.round((end - start) / 86400000);
+}
 
-  // DEFENSIVE GUARD: If dayIndex is 6 (Day 7) and we still have a next module,
-  // roll SMS forward to Day 1 of the next module
-  // This catches any case where Upstash is stuck after module completion
-  if (day === 6) {
-    const currentIdx = MODULES_ORDER.indexOf(mod);
-    const nextMod = MODULES_ORDER[currentIdx + 1];
-    if (nextMod) {
-      mod = nextMod;
-      day = 0;
-    }
-  }
+export function shouldSendReminder(user, now = new Date()) {
+  if (!user || user.active === false || user.active === "false") return false;
+  if (user.verified !== true && user.verified !== "true") return false;
+  if (user.frequency === "off") return false;
+  if (user.arcComplete === true || user.arcComplete === "true") return false;
+  const dayIndex = Number.parseInt(user.dayIndex, 10) || 0;
+  if (dayIndex > 6) return false;
+  if (user.lastSent && utcDateStamp(user.lastSent) === utcDateStamp(now)) return false;
+  if (user.frequency === "alternate" && user.lastSent && calendarDaysBetween(user.lastSent, now) < 2) return false;
+  return true;
+}
 
-  const title = MODULE_TITLES[mod] || 'HS-POS';
-  const dayTitle = DAY_TITLES[mod]?.[day] || `Day ${day + 1}`;
-  const presence = PRESENCE_MESSAGES[mod]?.[day] || '';
-
-  return `HS-POS · ${title} · Day ${day + 1}: ${dayTitle}\n\n${presence}\n\nhspos-phase2.vercel.app?module=${mod}`;
+export function buildMessage(moduleId, dayIndex) {
+  const mod = MODULE_TITLES[moduleId] ? moduleId : "state";
+  const day = Math.min(Math.max(Number.parseInt(dayIndex, 10) || 0, 0), 6);
+  const title = MODULE_TITLES[mod];
+  const dayTitle = DAY_TITLES[mod][day];
+  const presence = PRESENCE_MESSAGES[mod][day];
+  return `HS-POS · ${title} · Day ${day + 1}: ${dayTitle}\n\n${presence}\n\n${reminderUrl()}?module=${mod}`;
 }
 
 export default async function handler(req, res) {
-  // Verify this is a legitimate cron call. Fail closed if the secret is missing.
-  const authHeader = req.headers['authorization'];
+  const authHeader = req.headers["authorization"];
   if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-    return res.status(401).json({ error: 'Unauthorized' });
+    return res.status(401).json({ error: "Unauthorized" });
   }
   if (process.env.HS_POS_PAID_API_ENABLED !== "true") {
     return res.status(503).json({ error: "SMS is unavailable." });
@@ -99,74 +97,49 @@ export default async function handler(req, res) {
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
   const authToken = process.env.TWILIO_AUTH_TOKEN;
   const from = process.env.TWILIO_PHONE_NUMBER;
+  const redis = getRedis();
 
   try {
-    // Get all registered phone numbers
-    const phones = await redis.smembers('registered_users');
-
+    const phones = await redis.smembers("registered_users");
     if (!phones || phones.length === 0) {
-      return res.status(200).json({ message: 'No registered users', sent: 0 });
+      return res.status(200).json({ message: "No registered users", sent: 0 });
     }
 
     const results = { sent: 0, skipped: 0, failed: 0, errors: [] };
-    const today = new Date().toDateString();
+    const now = new Date();
+    const day = utcDateStamp(now);
 
     for (const phone of phones) {
       try {
         const user = await redis.hgetall(`user:${phone}`);
-
-        if (!user || !user.active || user.active === 'false') {
+        if (!shouldSendReminder(user, now)) {
           results.skipped++;
           continue;
         }
-
-        // Check frequency
-        if (user.frequency === 'off') {
-          results.skipped++;
+        if (!(await rateLimit(`sms:global:${day}`, 100, 24 * 60 * 60 * 1000))) {
+          results.failed++;
           continue;
         }
 
-        if (user.frequency === 'alternate' && user.lastSent) {
-          const diffDays = Math.floor((new Date() - new Date(user.lastSent)) / (1000 * 60 * 60 * 24));
-          if (diffDays < 2) {
-            results.skipped++;
-            continue;
-          }
-        }
-
-        // Don't double-send today
-        if (user.lastSent && new Date(user.lastSent).toDateString() === today) {
-          results.skipped++;
-          continue;
-        }
-
-        const message = buildMessage(user.moduleId, parseInt(user.dayIndex) || 0);
-
-        const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
-        const body = new URLSearchParams({ To: phone, From: from, Body: message });
-
-        const twilioRes = await fetch(twilioUrl, {
-          method: 'POST',
+        const message = buildMessage(user.moduleId, user.dayIndex);
+        const twilioRes = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
+          method: "POST",
           headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            Authorization: 'Basic ' + Buffer.from(`${accountSid}:${authToken}`).toString('base64'),
+            "Content-Type": "application/x-www-form-urlencoded",
+            Authorization: "Basic " + Buffer.from(`${accountSid}:${authToken}`).toString("base64"),
           },
-          body: body.toString(),
+          body: new URLSearchParams({ To: phone, From: from, Body: message }).toString(),
         });
 
         if (twilioRes.ok) {
-          // Update last sent
-          await redis.hset(`user:${phone}`, { lastSent: new Date().toISOString() });
+          await redis.hset(`user:${phone}`, { lastSent: now.toISOString() });
           results.sent++;
         } else {
           const err = await twilioRes.json();
           results.failed++;
           results.errors.push({ phone: phone.slice(-4), error: err.message });
         }
-
-        // Rate limit — 1 second between sends
-        await new Promise(r => setTimeout(r, 1000));
-
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       } catch (userError) {
         results.failed++;
         results.errors.push({ error: userError.message });
@@ -178,9 +151,7 @@ export default async function handler(req, res) {
       total: phones.length,
       ...results,
     });
-
-  } catch (error) {
-    console.error('Daily SMS cron error:', error);
-    return res.status(500).json({ error: 'Cron job failed', details: error.message });
+  } catch {
+    return res.status(500).json({ error: "Cron job failed" });
   }
 }

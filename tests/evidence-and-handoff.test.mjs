@@ -6,22 +6,24 @@ import {
   decisionGatePassed,
   parseDecisionCounts,
   isBlankEvidence,
+  isMeaningfulEvidence,
   trimLogText,
   gateLogsComplete,
   gateEvidenceReady,
+  parsePhase2State,
   phase3OriginFor,
   phase3HandoffUrl,
   handoffUrlContainsPrivateContent,
 } from "../src/hsposLogic.mjs";
 
 const completeLogs = {
-  0: "Day 1 log",
-  1: "Day 2 log",
-  2: "Day 3 log",
-  3: "Day 4 log",
-  4: "Day 5 log",
-  5: "Day 6 full rep",
-  6: "Day 7 full rep",
+  0: "Day 1 fictional practice log.",
+  1: "Day 2 fictional practice log.",
+  2: "Day 3 fictional practice log.",
+  3: "Day 4 fictional practice log.",
+  4: "Day 5 fictional practice log.",
+  5: "Day 6 fictional full practice rep.",
+  6: "Day 7 fictional full practice rep.",
 };
 
 test("rejects empty and whitespace-only evidence", () => {
@@ -29,6 +31,19 @@ test("rejects empty and whitespace-only evidence", () => {
   assert.equal(isBlankEvidence("   \n\t"), true);
   assert.equal(trimLogText("  kept  "), "kept");
   assert.equal(gateLogsComplete({ ...completeLogs, 2: "   " }), false);
+});
+
+test("rejects meaningless repeated or tiny evidence and keeps zero-opportunity counts", () => {
+  assert.equal(isMeaningfulEvidence("x"), false);
+  assert.equal(isMeaningfulEvidence("xxxxxxx"), false);
+  assert.equal(isMeaningfulEvidence("Named the delay and waited."), true);
+  assert.equal(gateLogsComplete({ ...completeLogs, 0: "x", 1: "x", 2: "x", 3: "x", 4: "x", 5: "x", 6: "x" }), false);
+  assert.equal(decisionGatePassed({ seen: 0, acted: 0 }), true);
+});
+
+test("corrupt Phase 2 storage is detected instead of treated as empty", () => {
+  assert.equal(parsePhase2State("{bad").status, "corrupt");
+  assert.equal(parsePhase2State(JSON.stringify({ modules: {} })).status, "ok");
 });
 
 test("rejects invalid structured decision counts", () => {

@@ -48,6 +48,17 @@ test("paid API access stays disabled unless explicitly enabled", () => {
   process.env.HS_POS_PAID_API_ENABLED = previous;
 });
 
+test("access authorization fails closed without a configured code", async () => {
+  const { accessAuthorized } = await import("../api/security.js");
+  const previous = process.env.HS_POS_PAID_API_AUTH;
+  delete process.env.HS_POS_PAID_API_AUTH;
+  delete process.env.HS_POS_ACCESS_CODE;
+  assert.equal(accessAuthorized({ body: { accessCode: "anything" }, headers: {} }), false);
+  process.env.HS_POS_PAID_API_AUTH = "test-auth";
+  assert.equal(accessAuthorized({ body: { accessCode: "test-auth" }, headers: {} }), true);
+  process.env.HS_POS_PAID_API_AUTH = previous;
+});
+
 test("paid session authorization helper still rejects a missing testing secret", () => {
   const previous = process.env.HS_POS_PAID_API_AUTH;
   delete process.env.HS_POS_PAID_API_AUTH;

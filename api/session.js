@@ -1,10 +1,12 @@
 import {
+  accessAuthorized,
   apiSecret,
   clientIp,
   createSessionToken,
   originAllowed,
   paidApiEnabled,
   rateLimit,
+  readSession,
   sessionCookie,
 } from "./security.js";
 
@@ -24,6 +26,12 @@ export default async function handler(req, res) {
   }
   if (!(await rateLimit(`session:${clientIp(req)}`, 30, 10 * 60 * 1000))) {
     return res.status(429).json({ error: "Too many requests." });
+  }
+  if (readSession(req, secret)) {
+    return res.status(200).json({ ok: true });
+  }
+  if (!accessAuthorized(req)) {
+    return res.status(401).json({ error: "Access code required.", accessRequired: true });
   }
   const { token } = createSessionToken(secret);
   res.setHeader("Set-Cookie", sessionCookie(token));

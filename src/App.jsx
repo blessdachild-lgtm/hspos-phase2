@@ -7,6 +7,8 @@ import {
   phase3OriginFor,
   phase3HandoffUrl,
   trimLogText,
+  isMeaningfulEvidence,
+  parsePhase2State,
 } from "./hsposLogic.mjs";
 
 const FONTS_CSS = `@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=Syne:wght@400;500;600;700;800&display=swap');`;
@@ -106,7 +108,7 @@ const C = {
   border: "#252A36", 
   text: "#F0F2F8", 
   muted: "#9BA3B5", 
-  dim: "#4A5268", 
+  dim: "#9BA3B5", 
   gold: "#C9A84C", 
   done: "#4DB87A", 
   doneDim: "#091410", 
@@ -345,7 +347,12 @@ function getModuleFromUrl() {
 }
 
 function ensureJourneyState() {
-  const state = loadState() || { modules: {}, completedModules: [] };
+  const inspected = inspectPhase2Storage();
+  if (inspected.status === "corrupt") {
+    phase2StorageBlocked = true;
+    return { modules: {}, completedModules: [], diagnostic: { primaryModule: "state", assignedModules: ["state"] }, storageCorrupt: true };
+  }
+  const state = inspected.state || { modules: {}, completedModules: [] };
   const params = new URLSearchParams(window.location.search);
   const urlModule = params.get("module");
   const assignedFromUrl = VALID_MODULES.includes(urlModule) ? urlModule : null;
@@ -375,21 +382,30 @@ function getAssignedPrimaryModule() {
   return state?.diagnostic?.primaryModule || state?.primaryModule || "state";
 }
 
-function loadState() {
+let phase2StorageBlocked = false;
+
+function inspectPhase2Storage() {
   try {
     const raw = typeof window !== "undefined" && window.localStorage
       ? window.localStorage.getItem(STORAGE_KEY)
       : null;
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return null;
-    return parsed;
+    return parsePhase2State(raw);
   } catch (e) {
-    return null;
+    return { status: "corrupt", state: null };
   }
 }
 
+function loadState() {
+  const inspected = inspectPhase2Storage();
+  if (inspected.status === "corrupt") {
+    phase2StorageBlocked = true;
+    return null;
+  }
+  return inspected.state;
+}
+
 function saveState(state) {
+  if (phase2StorageBlocked) return;
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -440,7 +456,9 @@ async function updateSmsFrequency(frequency) {
         update: true,
       }),
     });
-    if (!res.ok) return false;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) return false;
+    if (data.verificationRequired) return "verify";
     saveUserPhone(phone, frequency);
     return true;
   } catch {
@@ -448,34 +466,23 @@ async function updateSmsFrequency(frequency) {
   }
 }
 
+let paidAccessCode = "";
+
 async function ensureApiSession() {
   const response = await fetch("/api/session", {
     method: "POST",
     credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(paidAccessCode ? { accessCode: paidAccessCode } : {}),
   });
-  if (!response.ok) throw new Error("SMS is unavailable.");
-}
-
-async function sendSMS(phone, message) {
-  try {
-    await ensureApiSession();
-    const res = await fetch("/api/send-sms", {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ to: phone, message }),
-    });
-    return res.ok;
-  } catch (e) {
-    return false;
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && data.accessRequired) {
+    const entered = typeof window !== "undefined" ? window.prompt("Enter the HS-POS access code for authorized paid services.") : "";
+    if (!entered) throw new Error("Access code required.");
+    paidAccessCode = entered;
+    return ensureApiSession();
   }
-}
-
-function buildDailyMessage(moduleId, dayIndex) {
-  const mod = MODULES.find(m => m.id === moduleId);
-  const dayData = mod?.days[dayIndex];
-  const presence = PRESENCE_MESSAGES[moduleId]?.[dayIndex] || "";
-  return `HS-POS · ${mod?.title} · Day ${dayIndex + 1}: ${dayData?.title}\n\n${presence}\n\nhspos-phase2.vercel.app?module=${moduleId}`;
+  if (!response.ok) throw new Error(data.error || "SMS is unavailable.");
 }
 
 async function updateUserDayIndex(phone, moduleId, dayIndex) {
@@ -492,6 +499,7 @@ async function updateUserDayIndex(phone, moduleId, dayIndex) {
         frequency: loadSmsFrequency(),
         dayIndex,
         update: true,
+        arcComplete: dayIndex > 6,
       }),
     });
   } catch(e) {}
@@ -935,6 +943,8 @@ function PhoneSetupScreen({ onComplete }) {
   const [frequency, setFrequency] = useState("daily");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [pendingPhone, setPendingPhone] = useState("");
+  const [code, setCode] = useState("");
 
   const formatPhone = (val) => {
     const digits = val.replace(/\D/g, "").slice(0, 10);
@@ -970,20 +980,49 @@ function PhoneSetupScreen({ onComplete }) {
         }),
       });
 
-      const data = await res.json();
-
-      if (data.success) {
-        saveUserPhone(e164, frequency);
-        onComplete();
-      } else {
-        // Save locally and continue anyway — never block Phase 2
-        saveUserPhone(e164, frequency);
-        onComplete();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setError(data.error || "Registration failed. Reminders were not saved.");
+        return;
       }
-    } catch (err) {
-      // Network error — save locally and continue
+      if (data.verificationRequired) {
+        setPendingPhone(e164);
+        setError("");
+        return;
+      }
       saveUserPhone(e164, frequency);
       onComplete();
+    } catch (err) {
+      setError(err.message || "Registration failed. Reminders were not saved.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleVerify = async () => {
+    if (!/^\d{6}$/.test(code.trim())) {
+      setError("Enter the 6-digit verification code.");
+      return;
+    }
+    setSending(true);
+    setError("");
+    try {
+      await ensureApiSession();
+      const res = await fetch("/api/verify-phone", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: pendingPhone, code: code.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setError(data.error || "Verification failed. Reminders were not saved.");
+        return;
+      }
+      saveUserPhone(pendingPhone, frequency);
+      onComplete();
+    } catch (err) {
+      setError(err.message || "Verification failed. Reminders were not saved.");
     } finally {
       setSending(false);
     }
@@ -1014,14 +1053,16 @@ function PhoneSetupScreen({ onComplete }) {
 
           {/* Phone input */}
           <div style={{ marginBottom: "32px" }}>
-            <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "10px" }}>
+            <label htmlFor="hspos-phone" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "10px" }}>
               Your mobile number
-            </div>
+            </label>
             <input
+              id="hspos-phone"
               value={phone}
               onChange={e => { setPhone(formatPhone(e.target.value)); setError(""); }}
               placeholder="(555) 000-0000"
               inputMode="numeric"
+              autoComplete="tel"
               style={{ width: "100%", background: C.surface, border: `2px solid ${error ? "#E8833A" : C.border}`, color: C.text, padding: "16px 20px", fontFamily: "'Syne', sans-serif", fontSize: "18px", outline: "none", letterSpacing: "0.05em" }}
             />
             {error && (
@@ -1037,7 +1078,7 @@ function PhoneSetupScreen({ onComplete }) {
               Reminder frequency
             </div>
             {frequencies.map(f => (
-              <div key={f.id} onClick={() => setFrequency(f.id)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 18px", marginBottom: "8px", background: frequency === f.id ? C.surface : "transparent", border: `1px solid ${frequency === f.id ? C.muted : C.border}`, cursor: "pointer", transition: "all 0.15s" }}>
+              <button type="button" key={f.id} aria-pressed={frequency === f.id} onClick={() => setFrequency(f.id)} style={{ display: "flex", width: "100%", alignItems: "center", justifyContent: "space-between", padding: "14px 18px", marginBottom: "8px", background: frequency === f.id ? C.surface : "transparent", border: `1px solid ${frequency === f.id ? C.muted : C.border}`, cursor: "pointer", transition: "all 0.15s", color: "inherit" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
                   <div style={{ width: "16px", height: "16px", borderRadius: "50%", border: `2px solid ${frequency === f.id ? C.text : C.dim}`, background: frequency === f.id ? C.text : "transparent", transition: "all 0.15s" }} />
                   <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "15px", color: frequency === f.id ? C.text : C.muted, fontWeight: frequency === f.id ? 600 : 400 }}>
@@ -1049,18 +1090,37 @@ function PhoneSetupScreen({ onComplete }) {
                     {f.note}
                   </div>
                 )}
-              </div>
+              </button>
             ))}
           </div>
 
+          {pendingPhone ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              <label htmlFor="hspos-otp" style={{ fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted }}>
+                Verification code
+              </label>
+              <input
+                id="hspos-otp"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                style={{ width: "100%", background: C.surface, border: `2px solid ${C.border}`, color: C.text, padding: "16px 20px", fontFamily: "'Syne', sans-serif", fontSize: "18px" }}
+              />
+              <BtnPrimary onClick={handleVerify} disabled={sending} full>
+                {sending ? "Verifying..." : "Verify number"}
+              </BtnPrimary>
+            </div>
+          ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             <BtnPrimary onClick={handleSubmit} disabled={sending} full>
-              {sending ? "Sending confirmation..." : "Set Up Reminders"}
+              {sending ? "Sending verification..." : "Set Up Reminders"}
             </BtnPrimary>
-            <div onClick={onComplete} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, textAlign: "center", cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted", padding: "8px" }}>
+            <button type="button" onClick={onComplete} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.muted, textAlign: "center", cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted", padding: "8px", background: "none", border: "none" }}>
               Skip — I'll manage my own schedule
-            </div>
+            </button>
           </div>
+          )}
         </div>
       </Wrap>
     </div>
@@ -1071,6 +1131,8 @@ function ReminderPreferences() {
   const phone = loadUserPhone();
   const [frequency, setFrequency] = useState(loadSmsFrequency());
   const [status, setStatus] = useState("");
+  const [pendingFrequency, setPendingFrequency] = useState("");
+  const [code, setCode] = useState("");
   if (!phone) {
     return (
       <div style={{ marginBottom: "32px", color: C.muted, fontFamily: "'Syne', sans-serif", fontSize: "14px", lineHeight: 1.6 }}>
@@ -1090,17 +1152,57 @@ function ReminderPreferences() {
       </div>
       {options.map((option) => (
         <button
+          type="button"
+          aria-pressed={frequency === option.id}
           key={option.id}
           onClick={async () => {
-            setFrequency(option.id);
-            const ok = await updateSmsFrequency(option.id);
-            setStatus(ok ? "Reminder preference saved." : "Reminder preference could not be saved.");
+            const result = await updateSmsFrequency(option.id);
+            if (result === "verify") {
+              setPendingFrequency(option.id);
+              setStatus("Verify this number again before reminders can resume.");
+              return;
+            }
+            if (result === true) {
+              setFrequency(option.id);
+              setPendingFrequency("");
+              setStatus("Reminder preference saved.");
+              return;
+            }
+            setStatus("Reminder preference could not be saved.");
           }}
           style={{ marginRight: "8px", marginBottom: "8px", background: frequency === option.id ? C.text : "transparent", color: frequency === option.id ? C.bg : C.muted, border: `2px solid ${frequency === option.id ? C.text : C.border}`, padding: "8px 14px", fontFamily: "'Syne', sans-serif", fontSize: "13px", cursor: "pointer" }}
         >
           {option.label}
         </button>
       ))}
+      {pendingFrequency ? (
+        <div style={{ marginTop: "12px" }}>
+          <label htmlFor="hspos-pref-otp" style={{ display: "block", color: C.muted, marginBottom: "8px" }}>Verification code</label>
+          <input id="hspos-pref-otp" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" style={{ width: "100%", maxWidth: "240px", background: C.surface, border: `2px solid ${C.border}`, color: C.text, padding: "10px 12px" }} />
+          <button type="button" onClick={async () => {
+            try {
+              await ensureApiSession();
+              const res = await fetch("/api/verify-phone", {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ phoneNumber: phone, code: code.trim() }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || !data.success) {
+                setStatus(data.error || "Verification failed. Reminders were not changed.");
+                return;
+              }
+              saveUserPhone(phone, pendingFrequency);
+              setFrequency(pendingFrequency);
+              setPendingFrequency("");
+              setStatus("Reminder preference saved.");
+            } catch (err) {
+              setStatus(err.message || "Verification failed. Reminders were not changed.");
+            }
+          }} style={{ marginLeft: "8px", padding: "10px 14px", background: C.text, color: C.bg, border: "none", cursor: "pointer" }}>Verify</button>
+        </div>
+      ) : null}
       {status && <p role="status" style={{ color: C.muted, marginTop: "8px" }}>{status}</p>}
     </div>
   );
@@ -1146,18 +1248,24 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
             const active = assigned && !done;
             const primary = mod.id === primaryModule;
             return (
-              <div 
-                key={mod.id} 
-                onClick={() => { if (unlocked) onSelect(mod.id); }} 
-                style={{ 
-                  background: active ? C.surface : "transparent", 
-                  border: `2px solid ${active ? mod.colorBorder : done ? C.doneBorder : unlocked ? C.border : C.dim}`, 
-                  padding: "28px 32px", 
-                  marginBottom: "16px", 
-                  cursor: unlocked ? "pointer" : "default", 
-                  transition: "all 0.2s ease", 
-                  position: "relative", 
-                  overflow: "hidden" 
+              <button
+                type="button"
+                key={mod.id}
+                disabled={!unlocked}
+                onClick={() => { if (unlocked) onSelect(mod.id); }}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  textAlign: "left",
+                  background: active ? C.surface : "transparent",
+                  border: `2px solid ${active ? mod.colorBorder : done ? C.doneBorder : unlocked ? C.border : C.dim}`,
+                  padding: "28px 32px",
+                  marginBottom: "16px",
+                  cursor: unlocked ? "pointer" : "default",
+                  transition: "all 0.2s ease",
+                  position: "relative",
+                  overflow: "hidden",
+                  color: "inherit"
                 }}
               >
                 {primary && (
@@ -1225,7 +1333,7 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
                     {mod.subtitle}
                   </div>
                 )}
-              </div>
+              </button>
             );
           })}
 
@@ -1319,12 +1427,13 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
         {/* Full System Reset */}
         <div style={{ marginTop: "60px", paddingTop: "32px", borderTop: "2px solid #252A36", textAlign: "center" }}>
           {!confirmReset ? (
-            <div
+            <button
+              type="button"
               onClick={() => setConfirmReset(true)}
-              style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: "#4A5268", cursor: "pointer", letterSpacing: "0.15em", textTransform: "uppercase", textDecoration: "underline", textDecorationStyle: "dotted" }}
+              style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: "#9BA3B5", cursor: "pointer", letterSpacing: "0.15em", textTransform: "uppercase", textDecoration: "underline", textDecorationStyle: "dotted", background: "none", border: "none" }}
             >
               Reset all progress
-            </div>
+            </button>
           ) : (
             <div style={{ background: "#13161D", border: "2px solid #252A36", borderLeft: "4px solid #E05252", padding: "20px 24px", textAlign: "left" }}>
               <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", letterSpacing: "0.2em", textTransform: "uppercase", color: "#E05252", marginBottom: "10px" }}>
@@ -1372,7 +1481,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
   const [quickNote, setQuickNote] = useState("");
   const isLastDay = dayIndex === 6;
   const currentPhase = mod.phases.find(p => p.days.includes(dayData.day));
-  const canSubmit = log.trim().length > 0 && (!requiresCounts || counts !== null);
+  const canSubmit = isMeaningfulEvidence(log, 12) && (!requiresCounts || counts !== null);
   const presenceMessage = PRESENCE_MESSAGES[mod.id]?.[dayIndex] || "";
   const milestone = TRANSFORMATION_MILESTONES[mod.id]?.[dayIndex] || "";
 
@@ -1394,7 +1503,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
   }, [dayIndex, onAdvance, closedViaQuickLog]);
 
   const handleQuickSubmit = useCallback(() => {
-    if (!quickReason || quickNote.trim().length < 5) return;
+    if (!quickReason || !isMeaningfulEvidence(quickNote, 12)) return;
     const quickEntry = `[QUICK LOG — ${QUICK_LOG_REASONS.find(r => r.id === quickReason)?.label}]\n${quickNote.trim()}`;
     saveLastActivity(mod.id);
     onLog(dayIndex, quickEntry);
@@ -1418,9 +1527,9 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
     <div style={{ minHeight: "100vh", width: "100%", background: C.bg }}>
       <Wrap>
         <div style={{ padding: "60px 0 100px" }}>
-          <div onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "32px", display: "flex", alignItems: "center", gap: "10px" }}>
+          <button type="button" onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "32px", display: "flex", alignItems: "center", gap: "10px", background: "none", border: "none", padding: 0 }}>
             ← {mod.title}
-          </div>
+          </button>
 
           {/* Progress bar */}
           <div style={{ display: "flex", gap: "4px", marginBottom: "28px" }}>
@@ -1527,7 +1636,9 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
               <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "16px", color: mod.color, marginBottom: "14px", fontStyle: "italic", padding: "0 6px" }}>
                 {dayData.logPrompt}
               </div>
+              <label htmlFor="hspos-rep-log" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "8px" }}>Rep log</label>
               <textarea
+                id="hspos-rep-log"
                 value={log}
                 onChange={(e) => { setLog(e.target.value); setSaved(false); }}
                 placeholder="Record the rep exactly as it happened."
@@ -1557,7 +1668,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginBottom: "20px" }}>
                 {QUICK_LOG_REASONS.map(r => (
-                  <button key={r.id} onClick={() => setQuickReason(r.id)} style={{ padding: "8px 16px", background: quickReason === r.id ? C.dim : "transparent", border: `1px solid ${quickReason === r.id ? C.muted : C.border}`, color: quickReason === r.id ? C.text : C.muted, fontFamily: "'Syne', sans-serif", fontSize: "13px", cursor: "pointer", transition: "all 0.15s" }}>
+                  <button type="button" aria-pressed={quickReason === r.id} key={r.id} onClick={() => setQuickReason(r.id)} style={{ padding: "8px 16px", background: quickReason === r.id ? C.surface2 : "transparent", border: `1px solid ${quickReason === r.id ? C.muted : C.border}`, color: quickReason === r.id ? C.text : C.muted, fontFamily: "'Syne', sans-serif", fontSize: "13px", cursor: "pointer", transition: "all 0.15s" }}>
                     {r.label}
                   </button>
                 ))}
@@ -1565,7 +1676,9 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
               <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "13px", color: C.muted, marginBottom: "10px" }}>
                 One sentence — what did you notice today?
               </div>
+              <label htmlFor="hspos-quick-note" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "8px" }}>Quick log note</label>
               <textarea
+                id="hspos-quick-note"
                 value={quickNote}
                 onChange={(e) => setQuickNote(e.target.value)}
                 placeholder="One observation from today..."
@@ -1581,9 +1694,9 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
           {!saved && (
             <div style={{ marginBottom: "24px" }}>
               {!showQuickLog && canUseQuickLog && (
-                <div onClick={() => setShowQuickLog(true)} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted" }}>
+                <button type="button" onClick={() => setShowQuickLog(true)} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.muted, cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted", background: "none", border: "none", padding: 0 }}>
                   Can't do a full rep today? Use Quick Log ({2 - quickLogCount} remaining this module)
-                </div>
+                </button>
               )}
               {!showQuickLog && quickLogLimitReached && dayIndex < 5 && (
                 <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.gold }}>
@@ -1591,9 +1704,9 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
                 </div>
               )}
               {showQuickLog && (
-                <div onClick={() => setShowQuickLog(false)} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted" }}>
+                <button type="button" onClick={() => setShowQuickLog(false)} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.muted, cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted", background: "none", border: "none", padding: 0 }}>
                   ← Back to full rep log
-                </div>
+                </button>
               )}
             </div>
           )}
@@ -1609,7 +1722,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
               {requiresCounts ? "Add your rep log and valid accountability counts above." : "Add your rep log above to continue."}
             </div>
           )}
-          {showQuickLog && quickReason && quickNote.trim().length >= 5 && (
+          {showQuickLog && quickReason && isMeaningfulEvidence(quickNote, 12) && (
             <BtnPrimary onClick={handleQuickSubmit} full>
               Submit Quick Log
             </BtnPrimary>
@@ -1700,8 +1813,8 @@ function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
   const completeLogs = gateLogsComplete(logs);
   const canPass =
     completeLogs && decisionPass &&
-    evidenceSignature.trim().length >= 10 &&
-    evidenceAction.trim().length >= 10 &&
+    isMeaningfulEvidence(evidenceSignature, 10) &&
+    isMeaningfulEvidence(evidenceAction, 10) &&
     Object.values(checks).every(Boolean);
 
   return (
@@ -1776,7 +1889,9 @@ function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
               <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "13px", color: C.muted, lineHeight: 1.6, marginBottom: "10px", paddingLeft: "12px", borderLeft: `2px solid ${C.border}` }}>
                 {gateConfig.signatureHint}
               </div>
+              <label htmlFor="hspos-evidence-signature" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "8px" }}>Named pattern</label>
               <textarea
+                id="hspos-evidence-signature"
                 value={evidenceSignature}
                 onChange={(e) => setEvidenceSignature(e.target.value)}
                 placeholder="Write the exact pattern in plain language..."
@@ -1803,7 +1918,9 @@ function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
               <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "13px", color: C.muted, lineHeight: 1.6, marginBottom: "10px", paddingLeft: "12px", borderLeft: `2px solid ${C.border}` }}>
                 {gateConfig.actionHint}
               </div>
+              <label htmlFor="hspos-evidence-action" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "8px" }}>Action taken</label>
               <textarea
+                id="hspos-evidence-action"
                 value={evidenceAction}
                 onChange={(e) => setEvidenceAction(e.target.value)}
                 placeholder="What you did when it fired..."
@@ -2035,9 +2152,9 @@ function ReferenceCardScreen({ onBack, assignedModules = null }) {
     <div style={{ minHeight: "100vh", width: "100%", background: C.bg }}>
       <Wrap>
         <div style={{ padding: "60px 0 100px" }}>
-          <div onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "40px", display: "flex", alignItems: "center", gap: "10px" }}>
+          <button type="button" onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "40px", display: "flex", alignItems: "center", gap: "10px", background: "none", border: "none", padding: 0 }}>
             ← Back
-          </div>
+          </button>
 
           <div style={{ textAlign: "center", marginBottom: "48px" }}>
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", letterSpacing: "0.25em", textTransform: "uppercase", color: C.gold, marginBottom: "16px" }}>
@@ -2338,9 +2455,9 @@ function InstalledModuleView({ moduleId, onBack, onReRun }) {
     <div style={{ minHeight: "100vh", width: "100%", background: C.bg }}>
       <Wrap>
         <div style={{ padding: "60px 0 100px" }}>
-          <div onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "32px", display: "flex", alignItems: "center", gap: "10px" }}>
+          <button type="button" onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "32px", display: "flex", alignItems: "center", gap: "10px", background: "none", border: "none", padding: 0 }}>
             ← All Modules
-          </div>
+          </button>
           <div style={{ display: "flex", alignItems: "center", gap: "14px", marginBottom: "20px" }}>
             <div style={{ width: "44px", height: "44px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", background: C.doneDim, border: `2px solid ${C.done}`, color: C.done, fontSize: "22px" }}>✓</div>
             <div>
@@ -2375,14 +2492,14 @@ function InstalledModuleView({ moduleId, onBack, onReRun }) {
                 const isExpanded = expandedDay === dayIdx;
                 return (
                   <div key={dayNum} style={{ marginBottom: "8px" }}>
-                    <div onClick={() => setExpandedDay(isExpanded ? null : dayIdx)} style={{ display: "flex", alignItems: "center", gap: "14px", padding: "16px 20px", background: C.doneDim, border: `2px solid ${C.doneBorder}`, cursor: "pointer", transition: "all 0.2s" }}>
+                    <button type="button" onClick={() => setExpandedDay(isExpanded ? null : dayIdx)} style={{ display: "flex", width: "100%", alignItems: "center", gap: "14px", padding: "16px 20px", background: C.doneDim, border: `2px solid ${C.doneBorder}`, cursor: "pointer", transition: "all 0.2s", color: "inherit", textAlign: "left" }}>
                       <div style={{ width: "36px", height: "36px", borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: C.doneDim, border: `2px solid ${C.doneBorder}`, fontFamily: "'DM Mono', monospace", fontSize: "12px", color: C.done }}>✓</div>
                       <div style={{ flex: 1 }}>
                         <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "18px", fontWeight: 600, color: C.text }}>{dayData.title}</div>
                         <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, marginTop: "4px" }}>Day {dayNum} · Tap to view log</div>
                       </div>
                       <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "14px", color: C.muted }}>{isExpanded ? "−" : "+"}</div>
-                    </div>
+                    </button>
                     {isExpanded && log && (
                       <div style={{ background: C.surface, border: `2px solid ${C.border}`, borderTop: "none", borderLeft: `4px solid ${mod.color}`, padding: "16px 20px" }}>
                         <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "13px", color: mod.color, marginBottom: "10px", fontStyle: "italic" }}>{dayData.logPrompt}</div>
@@ -2499,7 +2616,7 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
   }
 
   const allDaysComplete = [0,1,2,3,4,5,6].every(i => completedDays.includes(i));
-  const allLogsPresent = [0,1,2,3,4,5,6].every(i => logs[i] && logs[i].trim().length > 0);
+  const allLogsPresent = [0,1,2,3,4,5,6].every(i => isMeaningfulEvidence(logs[i], 12));
   const gateReady = allDaysComplete && allLogsPresent;
   const journeyComplete = assignedModules.every(id => id === moduleId || completedModules.includes(id));
 
@@ -2521,10 +2638,12 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
     saveModuleCompletion(moduleId);
     // Write next module Day 0 to Upstash immediately on gate pass
     // This fires before synthesis/completion screens — no navigation required
-    const currentIndex = MODULES.findIndex(m => m.id === moduleId);
-    const nextModule = MODULES[currentIndex + 1];
     const phone = loadUserPhone();
-    if (phone && nextModule) updateUserDayIndex(phone, nextModule.id, 0);
+    const remainingAssigned = assignedModules.filter((id) => id !== moduleId && !completedModules.includes(id));
+    if (phone) {
+      if (remainingAssigned.length) updateUserDayIndex(phone, remainingAssigned[0], 0);
+      else updateUserDayIndex(phone, moduleId, 7);
+    }
     setView("synthesis");
   }} onRetry={() => setView("retry")} />;
   if (currentDay !== null) return <DayView key={currentDay} mod={mod} dayIndex={currentDay} existingLog={logs[currentDay]} completedDays={completedDays} onLog={handleLog} onBack={() => setCurrentDay(null)} onAdvance={handleAdvance} quickLogCount={quickLogCount} decisionEvidence={decisionEvidence} />;
@@ -2533,9 +2652,9 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
     <div style={{ minHeight: "100vh", width: "100%", background: C.bg }}>
       <Wrap>
         <div style={{ padding: "60px 0 100px" }}>
-          <div onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "32px", display: "flex", alignItems: "center", gap: "10px" }}>
+          <button type="button" onClick={onBack} style={{ fontFamily: "'DM Mono', monospace", fontSize: "13px", color: C.muted, cursor: "pointer", marginBottom: "32px", display: "flex", alignItems: "center", gap: "10px", background: "none", border: "none", padding: 0 }}>
             ← All Modules
-          </div>
+          </button>
 
           {/* Ghost Log / Resume Banner */}
           {resumeMessage && (
@@ -2580,7 +2699,7 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
                 const isAvailable = dayIdx === 0 || completedDays.includes(dayIdx - 1) || isDone;
                 const milestone = TRANSFORMATION_MILESTONES[mod.id]?.[dayIdx] || "";
                 return (
-                  <div key={dayNum} onClick={() => { if (isAvailable) setCurrentDay(dayIdx); }} style={{ display: "flex", alignItems: "center", gap: "14px", padding: "16px 20px", background: isDone ? C.doneDim : "transparent", border: `2px solid ${isDone ? C.doneBorder : C.border}`, marginBottom: "8px", cursor: isAvailable ? "pointer" : "default", opacity: isAvailable ? 1 : 0.5, transition: "all 0.2s" }}>
+                  <button type="button" key={dayNum} disabled={!isAvailable} onClick={() => { if (isAvailable) setCurrentDay(dayIdx); }} style={{ display: "flex", width: "100%", alignItems: "center", gap: "14px", padding: "16px 20px", background: isDone ? C.doneDim : "transparent", border: `2px solid ${isDone ? C.doneBorder : C.border}`, marginBottom: "8px", cursor: isAvailable ? "pointer" : "default", opacity: isAvailable ? 1 : 0.5, transition: "all 0.2s", color: "inherit", textAlign: "left" }}>
                     <div style={{ width: "36px", height: "36px", borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: isDone ? C.doneDim : C.surface, border: `2px solid ${isDone ? C.doneBorder : C.border}`, fontFamily: "'DM Mono', monospace", fontSize: "12px", color: isDone ? C.done : C.muted }}>
                       {isDone ? "✓" : dayNum}
                     </div>
@@ -2590,7 +2709,7 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
                         {isDone ? `✓ ${milestone}` : `Day ${dayNum}`}
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -2605,9 +2724,9 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
           {/* Micro Check-in */}
           <div style={{ marginTop: "48px", paddingTop: "32px", borderTop: `1px solid ${C.border}` }}>
             {!showMicroCheckin && !microSaved && (
-              <div onClick={() => setShowMicroCheckin(true)} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.dim, cursor: "pointer", letterSpacing: "0.1em", textDecoration: "underline", textDecorationStyle: "dotted" }}>
+              <button type="button" onClick={() => setShowMicroCheckin(true)} style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", color: C.muted, cursor: "pointer", letterSpacing: "0.1em", textDecoration: "underline", textDecorationStyle: "dotted", background: "none", border: "none", padding: 0 }}>
                 Quick check-in — one word for today
-              </div>
+              </button>
             )}
             {showMicroCheckin && !microSaved && (
               <div style={{ background: C.surface, border: `1px solid ${C.border}`, padding: "18px 20px" }}>
@@ -2723,10 +2842,8 @@ export default function HSPOSPhase2() {
     setCompletedModules(prev => prev.includes(id) ? prev : [...prev, id]);
     setActiveModule(null);
     // Second guarantee: write next module Day 0 to Upstash on completion screen confirm
-    const currentIndex = MODULES.findIndex(m => m.id === id);
-    const nextModule = MODULES[currentIndex + 1];
     const phone = loadUserPhone();
-    if (phone && nextModule) updateUserDayIndex(phone, nextModule.id, 0);
+    if (phone) updateUserDayIndex(phone, id, 7);
   }, []);
 
   const handleReRun = useCallback((id) => {
@@ -2781,6 +2898,19 @@ export default function HSPOSPhase2() {
     setActiveModule(assignedModules.includes(primaryModule) && !alreadyInstalled ? primaryModule : null);
   }, [primaryModule, assignedModules, completedModules]);
 
+  if (journey.storageCorrupt) {
+    return (
+      <div style={{ minHeight: "100vh", background: C.bg, color: C.text, padding: "80px 24px" }}>
+        <h2>Saved Phase 2 records could not be read</h2>
+        <p style={{ maxWidth: "520px", lineHeight: 1.7, color: C.muted }}>Existing records were left unchanged and were not overwritten. You can close this tab and restore from a backup, or confirm that you want to start a new session.</p>
+        <BtnPrimary onClick={() => {
+          phase2StorageBlocked = false;
+          try { window.localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+          window.location.reload();
+        }}>Start a new session →</BtnPrimary>
+      </div>
+    );
+  }
   if (screen === "entry") return <EntryScreen onEnter={handleEnter} />;
   if (screen === "phoneSetup") return <PhoneSetupScreen onComplete={handlePhoneSetupComplete} />;
   if (screen === "referenceCard") return <ReferenceCardScreen assignedModules={assignedModules} onBack={() => setScreen("dashboard")} />;
