@@ -3,12 +3,42 @@
 // Called from the phone setup screen in App.jsx
 
 import { Redis } from '@upstash/redis';
+import {
+  apiSecret,
+  bodyTooLarge,
+  clientIp,
+  originAllowed,
+  paidApiEnabled,
+  rateLimit,
+  readSession,
+} from './security.js';
 
 const redis = Redis.fromEnv();
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+  if (!originAllowed(req)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  const session = readSession(req, apiSecret());
+  if (!session) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  if (bodyTooLarge(req, 8 * 1024)) {
+    return res.status(413).json({ error: 'Request too large.' });
+  }
+  const ip = clientIp(req);
+  const day = new Date().toISOString().slice(0, 10);
+  if (
+    !rateLimit(`reg:10m:${session.sid}:${ip}`, 5, 10 * 60 * 1000) ||
+    !rateLimit(`reg:day:${ip}:${day}`, 8, 24 * 60 * 60 * 1000)
+  ) {
+    return res.status(429).json({ error: 'Too many requests.' });
+  }
+  if (!req.body?.update && !paidApiEnabled()) {
+    return res.status(503).json({ error: 'SMS is unavailable.' });
   }
 
   const { phoneNumber, moduleId, frequency } = req.body;
@@ -98,8 +128,7 @@ export default async function handler(req, res) {
       smsSent: true,
     });
 
-  } catch (error) {
-    console.error('Registration error:', error);
-    return res.status(500).json({ error: 'Registration failed', details: error.message });
+  } catch {
+    return res.status(500).json({ error: 'Registration failed' });
   }
 }

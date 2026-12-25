@@ -372,10 +372,20 @@ function loadSmsFrequency() {
   }
 }
 
+async function ensureApiSession() {
+  const response = await fetch("/api/session", {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!response.ok) throw new Error("SMS is unavailable.");
+}
+
 async function sendSMS(phone, message) {
   try {
+    await ensureApiSession();
     const res = await fetch("/api/send-sms", {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ to: phone, message }),
     });
@@ -395,8 +405,10 @@ function buildDailyMessage(moduleId, dayIndex) {
 async function updateUserDayIndex(phone, moduleId, dayIndex) {
   if (!phone) return;
   try {
+    await ensureApiSession();
     await fetch("/api/register-phone", {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         phoneNumber: phone,
@@ -859,8 +871,10 @@ function PhoneSetupScreen({ onComplete }) {
     setError("");
 
     try {
+      await ensureApiSession();
       const res = await fetch("/api/register-phone", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           phoneNumber: e164,

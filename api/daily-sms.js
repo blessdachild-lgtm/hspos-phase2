@@ -87,10 +87,13 @@ function buildMessage(moduleId, dayIndex) {
 }
 
 export default async function handler(req, res) {
-  // Verify this is a legitimate cron call
+  // Verify this is a legitimate cron call. Fail closed if the secret is missing.
   const authHeader = req.headers['authorization'];
-  if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (process.env.HS_POS_PAID_API_ENABLED === "false") {
+    return res.status(503).json({ error: "SMS is unavailable." });
   }
 
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
