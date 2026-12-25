@@ -512,8 +512,18 @@ function buildPhase3HandoffPayload(currentModule = null) {
 
 // Transfer only to the verified Phase 3 origin and the tab opened by this click.
 // No journal content is put into a URL or posted to a server.
+function phase3OriginFor(sourceOrigin) {
+  if (sourceOrigin === "https://hspos-phase2.vercel.app") return "https://hspos-phase3.vercel.app";
+  if (sourceOrigin === "https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app") return "https://hspos-phase3-git-feature-ope-08cebb-blessdachild-2816s-projects.vercel.app";
+  return null;
+}
+
 function openPhase3(currentModule, onStatus) {
-  const origin = "https://hspos-phase3.vercel.app";
+  const origin = phase3OriginFor(window.location.origin);
+  if (!origin) {
+    onStatus("This deployment is not configured for a private automatic transfer. Use the Phase 3 manual setup.");
+    return;
+  }
   const payload = buildPhase3HandoffPayload(currentModule);
   const target = window.open(origin + "/?handoff=1&context=" + OPERATING_CONTEXT, "_blank");
   if (!target) {
