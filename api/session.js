@@ -3,7 +3,9 @@ import {
   clientIp,
   createSessionToken,
   originAllowed,
+  paidApiEnabled,
   rateLimit,
+  requestAuthorized,
   sessionCookie,
 } from "./security.js";
 
@@ -11,14 +13,20 @@ export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
+  if (!paidApiEnabled()) {
+    return res.status(503).json({ error: "SMS is unavailable." });
+  }
   if (!originAllowed(req)) {
     return res.status(403).json({ error: "Forbidden" });
+  }
+  if (!requestAuthorized(req)) {
+    return res.status(401).json({ error: "Authentication required." });
   }
   const secret = apiSecret();
   if (!secret) {
     return res.status(503).json({ error: "SMS is unavailable." });
   }
-  if (!rateLimit(`session:${clientIp(req)}`, 30, 10 * 60 * 1000)) {
+  if (!(await rateLimit(`session:${clientIp(req)}`, 30, 10 * 60 * 1000))) {
     return res.status(429).json({ error: "Too many requests." });
   }
   const { token } = createSessionToken(secret);

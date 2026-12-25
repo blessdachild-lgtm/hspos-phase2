@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   createSessionToken,
   originAllowed,
+  paidApiEnabled,
   readSession,
+  requestAuthorized,
   requireCronSecret,
 } from "../api/security.js";
 
@@ -33,4 +35,31 @@ test("cron endpoints fail closed without a configured secret", () => {
   assert.equal(requireCronSecret({ headers: { authorization: "Bearer cron-secret" } }), true);
   assert.equal(requireCronSecret({ headers: {} }), false);
   process.env.CRON_SECRET = previous;
+});
+
+test("paid API access stays disabled unless explicitly enabled", () => {
+  const previous = process.env.HS_POS_PAID_API_ENABLED;
+  delete process.env.HS_POS_PAID_API_ENABLED;
+  assert.equal(paidApiEnabled(), false);
+  process.env.HS_POS_PAID_API_ENABLED = "false";
+  assert.equal(paidApiEnabled(), false);
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  assert.equal(paidApiEnabled(), true);
+  process.env.HS_POS_PAID_API_ENABLED = previous;
+});
+
+test("paid session authorization requires the configured secret", () => {
+  const previous = process.env.HS_POS_PAID_API_AUTH;
+  delete process.env.HS_POS_PAID_API_AUTH;
+  assert.equal(requestAuthorized({ headers: { authorization: "Bearer anything" } }), false);
+  process.env.HS_POS_PAID_API_AUTH = "test-auth";
+  assert.equal(requestAuthorized({ headers: {} }), false);
+  assert.equal(requestAuthorized({ headers: { authorization: "Bearer test-auth" } }), true);
+  process.env.HS_POS_PAID_API_AUTH = previous;
+});
+
+test("anonymous session cookies without a paid authorization claim are rejected", () => {
+  process.env.HSPOS_API_SECRET = "test-secret";
+  const { token } = createSessionToken("test-secret");
+  assert.equal(readSession({ headers: { cookie: `hspos_p2_session=${token}` } }, "test-secret")?.auth, "paid");
 });

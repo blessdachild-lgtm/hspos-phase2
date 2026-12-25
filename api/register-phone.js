@@ -32,8 +32,8 @@ export default async function handler(req, res) {
   const ip = clientIp(req);
   const day = new Date().toISOString().slice(0, 10);
   if (
-    !rateLimit(`reg:10m:${session.sid}:${ip}`, 5, 10 * 60 * 1000) ||
-    !rateLimit(`reg:day:${ip}:${day}`, 8, 24 * 60 * 60 * 1000)
+    !(await rateLimit(`reg:10m:${session.sid}:${ip}`, 5, 10 * 60 * 1000)) ||
+    !(await rateLimit(`reg:day:${ip}:${day}`, 8, 24 * 60 * 60 * 1000))
   ) {
     return res.status(429).json({ error: 'Too many requests.' });
   }
