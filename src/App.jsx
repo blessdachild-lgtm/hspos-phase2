@@ -454,8 +454,8 @@ function loadModuleCompletionDate(moduleId) {
   return state.modules[moduleId].completedAt || null;
 }
 
-// Build Phase 3 handoff URL with encoded reference card data
-function buildPhase3HandoffUrl(currentModule = null) {
+// Build a reference card for a private, in-browser handoff.
+function buildPhase3HandoffPayload(currentModule = null) {
   const cardData = {};
   Object.entries(REFERENCE_CARD_CONFIG).forEach(([moduleId, config]) => {
     cardData[moduleId] = loadModuleLog(moduleId, config.dayIndex) || "";
@@ -478,8 +478,40 @@ function buildPhase3HandoffUrl(currentModule = null) {
     overrideScript: assignedModules.includes("decision") ? cardData.decision || "" : "",
     signalRead: assignedModules.includes("calibration") ? cardData.calibration || "" : "",
   };
-  const encoded = btoa(encodeURIComponent(JSON.stringify(payload)));
-  return `https://hspos-phase3.vercel.app?ref=${encoded}`;
+  return payload;
+}
+
+// Transfer only to the verified Phase 3 origin and the tab opened by this click.
+// No journal content is put into a URL or posted to a server.
+function openPhase3(currentModule, onStatus) {
+  const origin = "https://hspos-phase3.vercel.app";
+  const payload = buildPhase3HandoffPayload(currentModule);
+  const target = window.open(origin + "/?handoff=1", "_blank");
+  if (!target) {
+    onStatus("Your browser blocked the new tab. Allow pop-ups and retry.");
+    return;
+  }
+  let timer;
+  function cleanup() {
+    window.removeEventListener("message", receive);
+    window.clearTimeout(timer);
+  }
+  function receive(event) {
+    if (event.origin !== origin || event.source !== target) return;
+    if (event.data?.type === "HS_POS_READY_V3") {
+      target.postMessage({ type: "HS_POS_CARD_V3", card: payload }, origin);
+    }
+    if (event.data?.type === "HS_POS_RECEIVED_V3") {
+      cleanup();
+      onStatus("Reference card transferred privately. Review it in Phase 3.");
+    }
+  }
+  window.addEventListener("message", receive);
+  onStatus("Waiting for Phase 3 to receive your reference card…");
+  timer = window.setTimeout(() => {
+    cleanup();
+    onStatus("Automatic transfer did not complete. Retry, or use the Phase 3 manual setup and your reference card.");
+  }, 20000);
 }
 
 function loadModuleLog(moduleId, dayIndex) {
@@ -1870,6 +1902,7 @@ function ReferenceCardScreen({ onBack, assignedModules = null }) {
 
 // Completion Screen
 function CompletionScreen({ mod, onContinue, onViewCard, journeyComplete, assignedModules }) {
+  const [handoffStatus, setHandoffStatus] = useState("");
   const currentIndex = MODULES.findIndex(m => m.id === mod.id);
   const nextMod = MODULES.slice(currentIndex + 1).find(candidate => assignedModules.includes(candidate.id));
   const completedAt = loadModuleCompletionDate(mod.id);
@@ -1939,12 +1972,13 @@ function CompletionScreen({ mod, onContinue, onViewCard, journeyComplete, assign
             )}
             {isLast && (
               <button
-                onClick={() => { window.open(buildPhase3HandoffUrl(mod.id), '_blank'); }}
+                onClick={() => openPhase3(mod.id, setHandoffStatus)}
                 style={{ width: "100%", maxWidth: "480px", padding: "16px 24px", background: C.gold, color: C.bg, border: "none", fontFamily: "'Syne', sans-serif", fontSize: "14px", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", cursor: "pointer" }}
               >
                 Begin Phase 3 — Calibration Lab →
               </button>
             )}
+            {handoffStatus && <p role="status" style={{ color: C.muted, lineHeight: 1.5, textAlign: "center" }}>{handoffStatus}</p>}
           </div>
         </div>
       </Wrap>
