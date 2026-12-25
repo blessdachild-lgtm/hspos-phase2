@@ -1,4 +1,13 @@
 import React, { useState, useEffect, useCallback } from "react";
+import {
+  validDecisionCounts,
+  decisionGatePassed,
+  parseDecisionCounts,
+  gateLogsComplete,
+  phase3OriginFor,
+  phase3HandoffUrl,
+  trimLogText,
+} from "./hsposLogic.mjs";
 
 const FONTS_CSS = `@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=Syne:wght@400;500;600;700;800&display=swap');`;
 
@@ -420,21 +429,7 @@ async function updateUserDayIndex(phone, moduleId, dayIndex) {
   } catch(e) {}
 }
 
-// These counts are self-reported, not independent proof of behavior.
-function validDecisionCounts(evidence) {
-  return !!evidence && Number.isSafeInteger(evidence.seen) &&
-    Number.isSafeInteger(evidence.acted) && evidence.seen >= 0 &&
-    evidence.acted >= 0 && evidence.acted <= evidence.seen;
-}
-function decisionGatePassed(evidence) {
-  return validDecisionCounts(evidence) && evidence.seen > 0 &&
-    evidence.acted === evidence.seen;
-}
-function parseDecisionCounts(seen, acted) {
-  if (!/^\d+$/.test(seen) || !/^\d+$/.test(acted)) return null;
-  const evidence = { seen: Number(seen), acted: Number(acted) };
-  return validDecisionCounts(evidence) ? evidence : null;
-}
+// Decision-count helpers live in hsposLogic.mjs. Counts remain self-reported.
 
 function loadModuleProgress(moduleId) {
   const state = loadState();
@@ -515,12 +510,6 @@ function buildPhase3HandoffPayload(currentModule = null) {
 
 // Transfer only to the verified Phase 3 origin and the tab opened by this click.
 // No journal content is put into a URL or posted to a server.
-function phase3OriginFor(sourceOrigin) {
-  if (sourceOrigin === "https://hspos-phase2.vercel.app") return "https://hspos-phase3.vercel.app";
-  if (sourceOrigin === "https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app") return "https://hspos-phase3-git-feature-ope-08cebb-blessdachild-2816s-projects.vercel.app";
-  return null;
-}
-
 function openPhase3(currentModule, onStatus) {
   const origin = phase3OriginFor(window.location.origin);
   if (!origin) {
@@ -528,7 +517,7 @@ function openPhase3(currentModule, onStatus) {
     return;
   }
   const payload = buildPhase3HandoffPayload(currentModule);
-  const target = window.open(origin + "/?handoff=1&context=" + OPERATING_CONTEXT, "_blank");
+  const target = window.open(phase3HandoffUrl(origin, OPERATING_CONTEXT), "_blank");
   if (!target) {
     onStatus("Your browser blocked the new tab. Allow pop-ups and retry.");
     return;
@@ -1246,6 +1235,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
   const counts = parseDecisionCounts(seen, acted);
   const [saved, setSaved] = useState(!!existingLog && (!requiresCounts || validDecisionCounts(decisionEvidence)));
   const [showDayClose, setShowDayClose] = useState(false);
+  const [closedViaQuickLog, setClosedViaQuickLog] = useState(false);
   const [showQuickLog, setShowQuickLog] = useState(false);
   const [quickReason, setQuickReason] = useState(null);
   const [quickNote, setQuickNote] = useState("");
@@ -1262,20 +1252,22 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
   const handleSubmit = useCallback(() => {
     saveLastActivity(mod.id);
     if (!canSubmit) return;
-    onLog(dayIndex, log, requiresCounts ? counts : undefined);
+    onLog(dayIndex, trimLogText(log), requiresCounts ? counts : undefined);
+    setClosedViaQuickLog(false);
     setSaved(true);
     setShowDayClose(true);
   }, [dayIndex, log, onLog, mod.id, canSubmit, requiresCounts, counts]);
 
   const handleDayCloseConfirm = useCallback(() => {
-    onAdvance(dayIndex);
-  }, [dayIndex, onAdvance]);
+    onAdvance(dayIndex, closedViaQuickLog);
+  }, [dayIndex, onAdvance, closedViaQuickLog]);
 
   const handleQuickSubmit = useCallback(() => {
     if (!quickReason || quickNote.trim().length < 5) return;
     const quickEntry = `[QUICK LOG — ${QUICK_LOG_REASONS.find(r => r.id === quickReason)?.label}]\n${quickNote.trim()}`;
     saveLastActivity(mod.id);
     onLog(dayIndex, quickEntry);
+    setClosedViaQuickLog(true);
     setSaved(true);
     setShowDayClose(true);
   }, [quickReason, quickNote, dayIndex, onLog, mod.id]);
@@ -1423,7 +1415,7 @@ function DayView({ mod, dayIndex, existingLog, completedDays, onLog, onBack, onA
               <label style={{ display: "block", margin: "12px 0" }}>Valid openings acted on
                 <input type="number" min="0" step="1" inputMode="numeric" value={acted} onChange={e => {setActed(e.target.value);setSaved(false);}} style={{ display: "block", width: "100%", padding: "10px", background: C.bg, color: C.text, border: `1px solid ${C.border}` }}/>
               </label>
-              <p role="status" style={{ color: counts && decisionGatePassed(counts) ? C.done : C.muted }}>{counts ? `${counts.acted}/${counts.seen} acted on; ${counts.seen - counts.acted} missed.` : "Enter whole nonnegative counts. Acted on cannot exceed seen."}</p>
+              <p role="status" style={{ color: counts && decisionGatePassed(counts) ? C.done : C.muted }}>{counts ? `${counts.acted}/${counts.seen} acted on; ${counts.seen - counts.acted} missed or deferred. These counts are self-reported.` : "Enter whole nonnegative counts. Acted on cannot exceed seen."}</p>
             </fieldset>
           )}
           {/* Quick Log Panel */}
@@ -1574,7 +1566,7 @@ function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
   }[mod.id];
 
   const decisionPass = mod.id !== "decision" || decisionGatePassed(decisionEvidence);
-  const completeLogs = [0,1,2,3,4,5,6].every(i => typeof logs?.[i] === "string" && logs[i].trim()) && !/^\[QUICK LOG/.test(day6Log) && !/^\[QUICK LOG/.test(day7Log);
+  const completeLogs = gateLogsComplete(logs);
   const canPass =
     completeLogs && decisionPass &&
     evidenceSignature.trim().length >= 10 &&
@@ -1742,7 +1734,7 @@ function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
           <div style={{ display: "flex", flexDirection: "column", gap: "14px", alignItems: "center" }}>
             {!completeLogs && <p role="status" style={{ color: C.gold }}>All seven logs and full Day 6 and Day 7 reps are required.</p>}
             {mod.id === "decision" && <p role="status" style={{ color: decisionPass ? C.done : C.gold, lineHeight: 1.6 }}>
-              {validDecisionCounts(decisionEvidence) ? `Day 7: ${decisionEvidence.acted} of ${decisionEvidence.seen} valid openings acted on. ${decisionPass ? "Reported counts meet the criterion." : "More practice required: at least one valid opening and no missed openings are required."}` : "Day 7 structured counts are missing. Return to Day 7 and log them."}
+              {validDecisionCounts(decisionEvidence) ? `Day 7: ${decisionEvidence.acted} of ${decisionEvidence.seen} valid openings acted on. Reported counts are internally consistent. Missed, deferred, or zero-opportunity days remain self-reported data, not proof of behavior.` : "Day 7 structured counts are missing or invalid. Return to Day 7 and log whole numbers where acted on does not exceed seen."}
             </p>}
             <BtnPrimary onClick={() => { if (canPass) onPass(); }} disabled={!canPass} full>
               Submit Gate Evidence
@@ -2305,7 +2297,9 @@ function ModuleView({ moduleId, onBack, onComplete, assignedModules, completedMo
   }, [moduleId, completedDays, logs, decisionEvidence]);
 
   const handleLog = useCallback((dayIdx, text, counts) => {
-    setLogs(prev => ({ ...prev, [dayIdx]: text }));
+    const trimmed = trimLogText(text);
+    if (!trimmed) return;
+    setLogs(prev => ({ ...prev, [dayIdx]: trimmed }));
     if (moduleId === "decision" && dayIdx === 6) setDecisionEvidence(validDecisionCounts(counts) ? counts : null);
     saveLastActivity(moduleId);
     // Mark day complete immediately when log is saved — not gated on close screen
