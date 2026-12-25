@@ -149,7 +149,40 @@ const SOCIAL_SYNTHESIS_CONFIG = {
 };
 
 const SYNTHESIS_CONFIG=PROFESSIONAL?Object.fromEntries(Object.entries(SOCIAL_SYNTHESIS_CONFIG).map(([k,v])=>[k,{...v,direction:"Review your notes and continue personal practice.",installedCapability:"Practice recorded; improvement is not independently verified.",verdictStatement:"Use your self-reported practice notes to decide what to work on next."}])):SOCIAL_SYNTHESIS_CONFIG;
-const REFERENCE_CARD_CONFIG = {
+const REFERENCE_CARD_CONFIG = PROFESSIONAL ? {
+  state: {
+    label: "Pressure Signature",
+    dayIndex: 3,
+    color: "#E8833A",
+    colorDim: "#1C1209",
+    colorBorder: "#3D2810",
+    description: "What you notice under workplace pressure",
+  },
+  identity: {
+    label: "Identity Anchor",
+    dayIndex: 0,
+    color: "#4A9EDB",
+    colorDim: "#091520",
+    colorBorder: "#0D2D42",
+    description: "The professional commitments you control",
+  },
+  decision: {
+    label: "Delay Narrative",
+    dayIndex: 1,
+    color: "#9B6FDB",
+    colorDim: "#120D1C",
+    colorBorder: "#261840",
+    description: "The language that postpones appropriate action",
+  },
+  calibration: {
+    label: "Evidence Read",
+    dayIndex: 4,
+    color: "#4DB87A",
+    colorDim: "#091410",
+    colorBorder: "#0D3020",
+    description: "Where assumptions replaced explicit agreement",
+  },
+} : {
   state: {
     label: "Spike Signature",
     dayIndex: 3,
@@ -1157,7 +1190,7 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
                     color: C.muted,
                     lineHeight: 1.6,
                   }}>
-                    Spike signature, identity anchor, override script, signal read — pulled from your logs.
+                    {PROFESSIONAL ? "Pressure signature, identity anchor, delay narrative, evidence read — pulled from your logs." : "Spike signature, identity anchor, override script, signal read — pulled from your logs."}
                   </div>
                 </div>
                 <button
@@ -1926,7 +1959,7 @@ function ReferenceCardScreen({ onBack, assignedModules = null }) {
               {PROFESSIONAL ? "Reset — notice pressure, pause if needed" : "MIRP Reflex — Fire When Spike Detected"}
             </div>
             <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "18px", fontWeight: 700, color: C.text, letterSpacing: "0.05em" }}>
-              NOTICE → DOWNSHIFT → ANCHOR → MOVE
+              {PROFESSIONAL ? "NOTICE → PAUSE → ANCHOR → APPROPRIATE ACTION" : "NOTICE → DOWNSHIFT → ANCHOR → MOVE"}
             </div>
           </div>}
 
