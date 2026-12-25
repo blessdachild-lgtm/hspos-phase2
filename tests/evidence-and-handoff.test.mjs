@@ -93,7 +93,7 @@ test("maps production and preview origins without mixing them", () => {
 test("keyboard focus remains visible on form controls", async () => {
   const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
   assert.match(source, /textarea:focus-visible/);
-  assert.match(source, /outline: 2px solid \$\{C\.gold\}/);
+  assert.match(source, /outline: 2px solid \$\{C\.gold\} !important/);
 });
 
 test("completed dashboard keeps a private Phase 3 transfer path", async () => {

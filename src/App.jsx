@@ -2594,7 +2594,7 @@ export default function HSPOSPhase2() {
       }
       *, *::before, *::after { box-sizing: border-box; }
       button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
-        outline: 2px solid ${C.gold};
+        outline: 2px solid ${C.gold} !important;
         outline-offset: 3px;
       }
       body::before {
