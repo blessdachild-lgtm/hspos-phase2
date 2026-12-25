@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 
 const FONTS_CSS = `@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=Syne:wght@400;500;600;700;800&display=swap');`;
 
-const MODULES = [
+const SOCIAL_MODULES = [
   {
     id: "state", number: 1, title: "State Regulation", impediment: "State Breakdown",
     subtitle: "Your nervous system is overriding your execution.", engine: "Engine 2",
@@ -85,6 +85,11 @@ const MODULES = [
   },
 ];
 
+const OPERATING_CONTEXT = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("context")==="professional" ? "professional" : "social";
+const PROFESSIONAL = OPERATING_CONTEXT==="professional";
+const PROFESSIONAL_DAYS = {"state": [["Baseline regulation", "Try a comfortable pause and ordinary breathing before routine work. Stop if uncomfortable.", "What did you notice before and after?"], ["Observe tension", "Notice physical changes in a routine interaction without judging yourself.", "What changed and when?"], ["Low-pressure preparation", "Before a routine meeting, prepare one useful contribution and take a brief pause.", "What did you prepare and actually do?"], ["Name pressure signature", "Describe your earliest observable signs of pressure in a workplace scenario.", "What is your pressure signature?"], ["Practice a reset", "When pressure rises, briefly pause, breathe comfortably, or request time if appropriate.", "What did you notice and how did you respond?"], ["Full practice loop", "Prepare, notice pressure, reset if needed, contribute appropriately and close.", "What happened at each stage?"], ["Review two practice reps", "Log two appropriate interactions, including one where you noticed pressure and reset if needed. If none occurred, retry rather than invent a rep.", "Describe your two reps and any reset."]], "identity": [["Professional identity anchor", "Write a short statement of the values and commitments you control at work.", "What is your identity anchor?"], ["Map approval seeking", "Review a moment of praise or criticism; note where your behavior changed unnecessarily.", "What changed and why?"], ["Sustain baseline", "Complete a routine interaction without overpromising or seeking unnecessary approval.", "What did you do and what was agreed?"], ["Hold the anchor", "In a disagreement, stay respectful and respond to the substance of feedback.", "Where did your anchor help?"], ["Feedback practice", "Request or receive appropriate feedback and distinguish useful substance from approval seeking.", "What feedback did you act on?"], ["Full practice loop", "Prepare your anchor, contribute, listen, and close within your responsibilities.", "What remained consistent?"], ["Review challenge", "Log two interactions, including a challenge or unfavorable outcome if one naturally arises.", "What happened, what changed, and what remained grounded?"]], "decision": [["Opportunity audit", "Review appropriate opportunities to contribute. Distinguish avoidance from legitimate deferral.", "Which opportunities did you act on or defer, and why?"], ["Name delay narrative", "Identify recurring language that rationalizes avoidable delay.", "What exact narrative do you notice?"], ["Take one action", "Choose one low-risk authorized action after checking preparation and timing.", "What did you choose and why?"], ["Sufficient preparation", "Choose an appropriate opportunity once required preparation is complete. Do not bypass reviews or permissions.", "What made it appropriate to act or defer?"], ["Practice multiple decisions", "Practice more than one low-risk decision where appropriate. Respect others and required approvals.", "What choices did you make?"], ["Integrate and review", "Prepare, act or deliberately defer, then review your decision.", "What happened and what did you learn?"], ["Opportunity accountability", "Count only valid, appropriate, authorized opportunities with necessary preparation completed. Record how many you acted on and why any were deferred. If none occurred, retry.", "Describe your valid opportunities, actions and deferrals."]], "calibration": [["Assumptions audit", "Review assumptions versus explicit workplace feedback.", "What did you observe rather than assume?"], ["Define evidence", "Distinguish explicit agreement, ambiguity and explicit concern.", "What evidence supports each interpretation?"], ["Observe without judging", "Observe a neutral meeting and distinguish behavior from inferred motives.", "What was explicitly stated?"], ["Clarify ambiguity", "Ask a neutral question when alignment is unclear.", "What was clarified?"], ["Respectful clarification test", "Use one respectful clarification in an appropriate interaction. Do not treat silence as agreement.", "What was stated, what remained unknown?"], ["Confirm next steps", "Seek explicit agreement on next steps or acknowledge unresolved points.", "What was confirmed and by whom?"], ["Review understanding", "Log two interactions, including a clean close or explicit handoff where appropriate.", "What was confirmed and how did you close?"]]};
+const PROFESSIONAL_GATES={state:"Did you complete a practice interaction where you noticed pressure, used a manageable reset and closed appropriately?",identity:"Did you maintain your professional anchor through feedback or disagreement?",decision:"Did you act on every valid, appropriate, authorized opportunity counted today?",calibration:"Did you distinguish observable evidence from assumptions and confirm or clearly close the interaction?"};
+const MODULES=PROFESSIONAL?SOCIAL_MODULES.map(m=>({...m,subtitle:"Practice and reflect in workplace situations.",gate:PROFESSIONAL_GATES[m.id],days:m.days.map((d,i)=>{const [title,content,logPrompt]=PROFESSIONAL_DAYS[m.id][i];return {...d,title,objective:content,content,logPrompt,metric:"Record what happened, what you observed, and your next decision.",mirpIntro:false};})})):SOCIAL_MODULES;
 const C = { 
   bg: "#0D0F14", 
   surface: "#13161D", 
@@ -99,7 +104,7 @@ const C = {
   doneBorder: "#0D3020",
 };
 
-const SYNTHESIS_CONFIG = {
+const SOCIAL_SYNTHESIS_CONFIG = {
   state: {
     keyDayIndex: 3,
     keyLabel: "What you named on Day 4",
@@ -134,6 +139,7 @@ const SYNTHESIS_CONFIG = {
   },
 };
 
+const SYNTHESIS_CONFIG=PROFESSIONAL?Object.fromEntries(Object.entries(SOCIAL_SYNTHESIS_CONFIG).map(([k,v])=>[k,{...v,direction:"Review your notes and continue personal practice.",installedCapability:"Practice recorded; improvement is not independently verified.",verdictStatement:"Use your self-reported practice notes to decide what to work on next."}])):SOCIAL_SYNTHESIS_CONFIG;
 const REFERENCE_CARD_CONFIG = {
   state: {
     label: "Spike Signature",
@@ -170,7 +176,7 @@ const REFERENCE_CARD_CONFIG = {
 };
 
 // ── SYSTEM PRESENCE MESSAGES ──────────────────────────────────
-const PRESENCE_MESSAGES = {
+const SOCIAL_PRESENCE_MESSAGES = {
   state: [
     "You're not trying to feel calmer today. You're teaching your body a repeatable baseline. Whether it works or not is irrelevant. Run the cycle.",
     "If you can't notice state shifts when nothing is at stake, you will miss them when it matters. Today is about noticing, not correcting.",
@@ -209,6 +215,8 @@ const PRESENCE_MESSAGES = {
   ],
 };
 
+const PRESENCE_MESSAGES=PROFESSIONAL?Object.fromEntries(Object.entries(PROFESSIONAL_DAYS).map(([k,v])=>[k,v.map(d=>d[1])])):SOCIAL_PRESENCE_MESSAGES;
+
 // ── QUICK LOG REASONS ─────────────────────────────────────────
 const QUICK_LOG_REASONS = [
   { id: "busy", label: "Busy day" },
@@ -218,12 +226,14 @@ const QUICK_LOG_REASONS = [
 ];
 
 // ── TRANSFORMATION MILESTONES ─────────────────────────────────
-const TRANSFORMATION_MILESTONES = {
+const SOCIAL_TRANSFORMATION_MILESTONES = {
   state: ["Baseline Set", "Sensor Online", "Regulation Before Contact", "Spike Named", "MIRP Live", "Full Loop", "System Test"],
   identity: ["Anchor Written", "Fault Line Mapped", "Habit Isolated", "Pace Locked", "Validation Rewired", "Loop Monitored", "Identity Stable"],
   decision: ["Avoidance Mapped", "Script Named", "Trigger Fired", "Satisficing Active", "Volume Proven", "Full Loop", "Window Accountable"],
   calibration: ["Bias Accepted", "Vocabulary Installed", "Investment Removed", "Discount Applied", "Yellow Tested", "Advance Timed", "Exit Clean"],
 };
+
+const TRANSFORMATION_MILESTONES=PROFESSIONAL?Object.fromEntries(Object.entries(PROFESSIONAL_DAYS).map(([k,v])=>[k,v.map(d=>d[0])])):SOCIAL_TRANSFORMATION_MILESTONES;
 
 // ── GHOST LOG / RESUME LOGIC ──────────────────────────────────
 function getDaysSinceLastActivity(moduleId) {
@@ -276,7 +286,7 @@ function saveMicroCheckin(moduleId, word) {
   saveState(state);
 }
 
-const STORAGE_KEY = "hspos_phase2_v1";
+const STORAGE_KEY = PROFESSIONAL ? "hspos_phase2_professional_v1" : "hspos_phase2_v1";
 const VALID_MODULES = ["state", "identity", "decision", "calibration"];
 
 function getModuleFromUrl() {
@@ -346,6 +356,7 @@ function saveState(state) {
 }
 
 function loadUserPhone() {
+  if (PROFESSIONAL) return null;
   try {
     const state = loadState();
     return (state && state.userPhone) ? state.userPhone : null;
@@ -487,6 +498,7 @@ function buildPhase3HandoffPayload(currentModule = null) {
   ])].filter(id => assignedModules.includes(id));
   const payload = {
     version: 2,
+    context: OPERATING_CONTEXT,
     cluster,
     assignedModules,
     completedModules,
@@ -503,7 +515,7 @@ function buildPhase3HandoffPayload(currentModule = null) {
 function openPhase3(currentModule, onStatus) {
   const origin = "https://hspos-phase3.vercel.app";
   const payload = buildPhase3HandoffPayload(currentModule);
-  const target = window.open(origin + "/?handoff=1", "_blank");
+  const target = window.open(origin + "/?handoff=1&context=" + OPERATING_CONTEXT, "_blank");
   if (!target) {
     onStatus("Your browser blocked the new tab. Allow pop-ups and retry.");
     return;
@@ -663,7 +675,7 @@ const DAY_CLOSE_CONFIG = {
 };
 
 function DayCloseScreen({ mod, dayIndex, isLastDay, onContinue }) {
-  const config = DAY_CLOSE_CONFIG[mod.id]?.[dayIndex];
+  const config = PROFESSIONAL ? {installed:"Practice recorded.",watchFor:isLastDay?"Review your self-reported evidence.":PROFESSIONAL_DAYS[mod.id][dayIndex+1][1]} : DAY_CLOSE_CONFIG[mod.id]?.[dayIndex];
   const [fade, setFade] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setFade(true), 80);
@@ -796,7 +808,7 @@ function EntryScreen({ onEnter }) {
     <div style={{ minHeight: "100vh", width: "100%", background: C.bg, opacity: fade ? 1 : 0, transition: "opacity 0.8s ease" }}>
       <Wrap>
         <div style={{ padding: "80px 0 48px", borderBottom: `2px solid ${C.border}`, marginBottom: "48px" }}>
-          <SystemTag>HS-POS · Phase 2 · Execution Modules</SystemTag>
+          <SystemTag>HS-POS · Phase 2 · {PROFESSIONAL ? "Professional" : "Social"} · Execution Modules</SystemTag>
           <h1 style={{ 
             fontFamily: "'DM Serif Display', serif", 
             fontSize: "clamp(52px, 10vw, 84px)", 
@@ -817,11 +829,11 @@ function EntryScreen({ onEnter }) {
             borderLeft: `4px solid ${C.gold}`, 
             paddingLeft: "18px" 
           }}>
-            You now know the problem. What you don't have yet is the correction.
+            {PROFESSIONAL ? "Practice the area suggested by your self-report." : "You now know the problem. What you don’t have yet is the correction."}
           </div>
           <div style={{ marginBottom: "40px" }}>
             <p style={{ fontSize: "17px", color: C.muted, lineHeight: 1.8, marginBottom: "16px" }}>
-              This is the second phase of HS-POS. The diagnostic identified your primary impediment. This is the structured correction.
+              {PROFESSIONAL ? "Your workplace practice notes are stored in this browser, separately from your Social track. Avoid entering confidential or identifying workplace information. SMS reminders are not available for this track." : "This is the second phase of HS-POS. The diagnostic identified your primary impediment. This is the structured correction."}
             </p>
             <p style={{ fontSize: "17px", color: C.muted, lineHeight: 1.8, marginBottom: "0" }}>
               Each module is a 7-day correction arc. You start with the highest-priority breakdown point and build forward from there.
@@ -1486,7 +1498,18 @@ function GateScreen({ mod, logs, onPass, onRetry, decisionEvidence }) {
     loggedHonestly: false,
   });
 
-  const gateConfig = {
+  const gateConfig = PROFESSIONAL ? {
+      signatureLabel: "What you observed",
+      signatureHint: mod.gate + " Describe the relevant workplace practice in your own words.",
+      actionLabel: "How you responded",
+      actionHint: "Describe your action or appropriate decision to defer, and what was explicitly confirmed.",
+      checklist: {
+        repsComplete:"I completed the Day 6 and Day 7 practice logs.",
+        protocolExecuted:"I practiced the assigned skill within my role and permissions.",
+        outcomeHonored:"I respected others' boundaries and any required review or approval.",
+        loggedHonestly:"These are my own accurate self-reports, not independent verification."
+      }
+    } : {
     state: {
       signatureLabel: "Your spike signature",
       signatureHint: "Write the exact physical pattern your body runs under pressure — jaw, breath, vision, posture. Use the language you used in your Day 4 log.",
@@ -1833,11 +1856,11 @@ function SynthesisScreen({ mod, logs, onContinue, journeyComplete }) {
           <div style={{ background: C.surface, border: `2px solid ${C.border}`, borderLeft: `4px solid ${C.gold}`, padding: "24px 28px", marginBottom: "40px" }}>
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "11px", letterSpacing: "0.25em", textTransform: "uppercase", color: C.gold, marginBottom: "14px" }}>Next</div>
             <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "17px", color: C.text, lineHeight: 1.7, fontWeight: 500 }}>
-              {journeyComplete ? "Your assigned correction arc is installed. From here, the work is maintenance and application." : config.direction}
+              {journeyComplete ? "Your assigned practice arc is complete. Continue reflecting and applying what you learned." : config.direction}
             </div>
           </div>
 
-          <BtnPrimary onClick={onContinue} full>Mark Module {mod.number} Installed →</BtnPrimary>
+          <BtnPrimary onClick={onContinue} full>Mark Module {mod.number} Complete →</BtnPrimary>
         </div>
       </Wrap>
     </div>
@@ -1859,7 +1882,7 @@ function ReferenceCardScreen({ onBack, assignedModules = null }) {
     const text = [
       "HS-POS OPERATING REFERENCE — 100 Acrez Holdings, LLC",
       "",
-      ...(assigned.includes("state") ? ["MIRP REFLEX: NOTICE → DOWNSHIFT → ANCHOR → MOVE", ""] : []),
+      ...(assigned.includes("state") ? ["RESET: NOTICE → PAUSE → ANCHOR → APPROPRIATE ACTION", ""] : []),
       ...cardData.map(d => `${d.label.toUpperCase()}\n${d.description}\n${d.log || "(not recorded)"}\n`),
       "OPERATING LOOP:",
       "Assess → Regulate → Decide → Enter → Build → Calibrate → Advance or Exit → Review → Update",
@@ -1895,7 +1918,7 @@ function ReferenceCardScreen({ onBack, assignedModules = null }) {
           {/* MIRP Reflex */}
           {assigned.includes("state") && <div style={{ background: C.surface, border: `2px solid ${C.gold}`, padding: "20px 24px", marginBottom: "20px", textAlign: "center" }}>
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.gold, marginBottom: "12px" }}>
-              MIRP Reflex — Fire When Spike Detected
+              {PROFESSIONAL ? "Reset — notice pressure, pause if needed" : "MIRP Reflex — Fire When Spike Detected"}
             </div>
             <div style={{ fontFamily: "'Syne', sans-serif", fontSize: "18px", fontWeight: 700, color: C.text, letterSpacing: "0.05em" }}>
               NOTICE → DOWNSHIFT → ANCHOR → MOVE
@@ -2579,7 +2602,7 @@ export default function HSPOSPhase2() {
     } catch (e) {}
     // Clear URL params so module param isn't re-read from address bar
     try {
-      window.history.replaceState({}, "", window.location.pathname);
+      window.history.replaceState({}, "", window.location.pathname + (PROFESSIONAL ? "?context=professional" : ""));
     } catch (e) {}
     setCompletedModules([]);
     setActiveModule(null);
@@ -2589,7 +2612,7 @@ export default function HSPOSPhase2() {
   }, []);
 
   const handleEnter = useCallback(() => {
-    if (!loadUserPhone()) {
+    if (!PROFESSIONAL && !loadUserPhone()) {
       setScreen("phoneSetup");
     } else {
       setScreen("dashboard");
