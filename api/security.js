@@ -95,7 +95,7 @@ function sessionCookie(token) {
 
 async function rateLimit(key, limit, windowMs) {
   try {
-    const redis = Redis.fromEnv();
+    const redis = globalThis.__hsposRedis || Redis.fromEnv();
     const redisKey = `hspos:rl:${key}`;
     const count = await redis.incr(redisKey);
     if (count === 1) {
@@ -127,6 +127,15 @@ function requireCronSecret(req) {
   return Boolean(secret) && authHeader === `Bearer ${secret}`;
 }
 
+function validateTwilioSignature(req, url, params) {
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  const signature = typeof req.headers?.["x-twilio-signature"] === "string" ? req.headers["x-twilio-signature"] : "";
+  if (!token || !signature || !url) return false;
+  const data = Object.keys(params || {}).sort().reduce((acc, key) => acc + key + params[key], url);
+  const expected = crypto.createHmac("sha1", token).update(Buffer.from(data, "utf8")).digest("base64");
+  return safeEqual(signature, expected);
+}
+
 module.exports = {
   allowedPhase2Origins,
   requestOrigin,
@@ -142,4 +151,5 @@ module.exports = {
   bodyTooLarge,
   paidApiEnabled,
   requireCronSecret,
+  validateTwilioSignature,
 };

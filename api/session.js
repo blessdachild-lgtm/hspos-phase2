@@ -5,7 +5,6 @@ import {
   originAllowed,
   paidApiEnabled,
   rateLimit,
-  requestAuthorized,
   sessionCookie,
 } from "./security.js";
 
@@ -18,9 +17,6 @@ export default async function handler(req, res) {
   }
   if (!originAllowed(req)) {
     return res.status(403).json({ error: "Forbidden" });
-  }
-  if (!requestAuthorized(req)) {
-    return res.status(401).json({ error: "Authentication required." });
   }
   const secret = apiSecret();
   if (!secret) {

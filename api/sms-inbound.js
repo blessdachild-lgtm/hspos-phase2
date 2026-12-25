@@ -1,0 +1,67 @@
+import { Redis } from "@upstash/redis";
+import { validateTwilioSignature } from "./security.js";
+
+const redis = Redis.fromEnv();
+const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"]);
+const START_WORDS = new Set(["START", "UNSTOP", "YES"]);
+
+function twiml(message) {
+  const body = message
+    ? `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${message}</Message></Response>`
+    : `<?xml version="1.0" encoding="UTF-8"?><Response></Response>`;
+  return body;
+}
+
+function requestUrl(req) {
+  const host = typeof req.headers?.["x-forwarded-host"] === "string"
+    ? req.headers["x-forwarded-host"]
+    : req.headers?.host;
+  const proto = typeof req.headers?.["x-forwarded-proto"] === "string"
+    ? req.headers["x-forwarded-proto"]
+    : "https";
+  return `${proto}://${host}${req.url || "/api/sms-inbound"}`;
+}
+
+function requestParams(req) {
+  if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+    return req.body;
+  }
+  if (typeof req.body === "string") {
+    return Object.fromEntries(new URLSearchParams(req.body));
+  }
+  return {};
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+  const params = requestParams(req);
+  if (!validateTwilioSignature(req, requestUrl(req), params)) {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+
+  const from = typeof params.From === "string" ? params.From : "";
+  const body = typeof params.Body === "string" ? params.Body.trim().toUpperCase() : "";
+  res.setHeader("Content-Type", "text/xml");
+
+  try {
+    if (from && STOP_WORDS.has(body)) {
+      const existing = await redis.hgetall(`user:${from}`);
+      if (existing) {
+        await redis.hset(`user:${from}`, { ...existing, active: false, frequency: "off" });
+      }
+      return res.status(200).send(twiml("HS-POS reminders are stopped. Reply START to resume."));
+    }
+    if (from && START_WORDS.has(body)) {
+      const existing = await redis.hgetall(`user:${from}`);
+      if (existing) {
+        await redis.hset(`user:${from}`, { ...existing, active: true, frequency: existing.frequency === "off" ? "daily" : existing.frequency });
+      }
+      return res.status(200).send(twiml("HS-POS reminders are active again."));
+    }
+    return res.status(200).send(twiml(""));
+  } catch {
+    return res.status(200).send(twiml(""));
+  }
+}

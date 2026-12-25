@@ -42,6 +42,10 @@ export default async function handler(req, res) {
   }
 
   const { phoneNumber, moduleId, frequency } = req.body;
+  const allowedFrequencies = new Set(["daily", "alternate", "off"]);
+  if (frequency != null && !allowedFrequencies.has(frequency)) {
+    return res.status(400).json({ error: "Invalid reminder frequency" });
+  }
 
   if (!phoneNumber) {
     return res.status(400).json({ error: 'Phone number required' });

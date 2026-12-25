@@ -425,16 +425,33 @@ function loadSmsFrequency() {
   }
 }
 
-async function ensureApiSession() {
-  const headers = {};
+async function updateSmsFrequency(frequency) {
+  const phone = loadUserPhone();
+  if (!phone) return false;
   try {
-    const paidAuth = sessionStorage.getItem("hspos_paid_auth");
-    if (paidAuth) headers.Authorization = `Bearer ${paidAuth}`;
-  } catch {}
+    await ensureApiSession();
+    const res = await fetch("/api/register-phone", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        phoneNumber: phone,
+        frequency,
+        update: true,
+      }),
+    });
+    if (!res.ok) return false;
+    saveUserPhone(phone, frequency);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureApiSession() {
   const response = await fetch("/api/session", {
     method: "POST",
     credentials: "include",
-    headers,
   });
   if (!response.ok) throw new Error("SMS is unavailable.");
 }
@@ -1050,6 +1067,45 @@ function PhoneSetupScreen({ onComplete }) {
   );
 }
 
+function ReminderPreferences() {
+  const phone = loadUserPhone();
+  const [frequency, setFrequency] = useState(loadSmsFrequency());
+  const [status, setStatus] = useState("");
+  if (!phone) {
+    return (
+      <div style={{ marginBottom: "32px", color: C.muted, fontFamily: "'Syne', sans-serif", fontSize: "14px", lineHeight: 1.6 }}>
+        SMS reminders are off for this browser. Reply STOP to any HS-POS text to opt out.
+      </div>
+    );
+  }
+  const options = [
+    { id: "daily", label: "Every day" },
+    { id: "alternate", label: "Every other day" },
+    { id: "off", label: "Off" },
+  ];
+  return (
+    <div style={{ marginBottom: "32px", paddingBottom: "24px", borderBottom: `1px solid ${C.border}` }}>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "10px", letterSpacing: "0.2em", textTransform: "uppercase", color: C.muted, marginBottom: "12px" }}>
+        Reminder frequency
+      </div>
+      {options.map((option) => (
+        <button
+          key={option.id}
+          onClick={async () => {
+            setFrequency(option.id);
+            const ok = await updateSmsFrequency(option.id);
+            setStatus(ok ? "Reminder preference saved." : "Reminder preference could not be saved.");
+          }}
+          style={{ marginRight: "8px", marginBottom: "8px", background: frequency === option.id ? C.text : "transparent", color: frequency === option.id ? C.bg : C.muted, border: `2px solid ${frequency === option.id ? C.text : C.border}`, padding: "8px 14px", fontFamily: "'Syne', sans-serif", fontSize: "13px", cursor: "pointer" }}
+        >
+          {option.label}
+        </button>
+      ))}
+      {status && <p role="status" style={{ color: C.muted, marginTop: "8px" }}>{status}</p>}
+    </div>
+  );
+}
+
 // Module Select Screen
 function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModules, onViewCard, onFullReset }) {
   const [confirmReset, setConfirmReset] = useState(false);
@@ -1082,6 +1138,7 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
           }}>
             Your diagnostic assigned the correction arc below. Modules that were not assigned are shown for context and are not required for completion.
           </div>
+          {!PROFESSIONAL && <ReminderPreferences />}
           {MODULES.map((mod, i) => {
             const done = completedModules.includes(mod.id);
             const assigned = assignedModules.includes(mod.id);

@@ -48,7 +48,7 @@ test("paid API access stays disabled unless explicitly enabled", () => {
   process.env.HS_POS_PAID_API_ENABLED = previous;
 });
 
-test("paid session authorization requires the configured secret", () => {
+test("paid session authorization helper still rejects a missing testing secret", () => {
   const previous = process.env.HS_POS_PAID_API_AUTH;
   delete process.env.HS_POS_PAID_API_AUTH;
   assert.equal(requestAuthorized({ headers: { authorization: "Bearer anything" } }), false);
@@ -58,8 +58,18 @@ test("paid session authorization requires the configured secret", () => {
   process.env.HS_POS_PAID_API_AUTH = previous;
 });
 
+test("twilio inbound signatures fail closed without a configured token", async () => {
+  const { validateTwilioSignature } = await import("../api/security.js");
+  const previous = process.env.TWILIO_AUTH_TOKEN;
+  delete process.env.TWILIO_AUTH_TOKEN;
+  assert.equal(validateTwilioSignature({ headers: { "x-twilio-signature": "abc" } }, "https://example.test/api/sms-inbound", { Body: "STOP" }), false);
+  process.env.TWILIO_AUTH_TOKEN = previous;
+});
+
 test("anonymous session cookies without a paid authorization claim are rejected", () => {
   process.env.HSPOS_API_SECRET = "test-secret";
   const { token } = createSessionToken("test-secret");
   assert.equal(readSession({ headers: { cookie: `hspos_p2_session=${token}` } }, "test-secret")?.auth, "paid");
+  const anonymous = Buffer.from(JSON.stringify({ sid: "abc", exp: Date.now() + 10000 })).toString("base64url");
+  assert.equal(readSession({ headers: { cookie: `hspos_p2_session=${anonymous}.sig` } }, "test-secret"), null);
 });
