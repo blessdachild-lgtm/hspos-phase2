@@ -1033,6 +1033,7 @@ function PhoneSetupScreen({ onComplete }) {
 // Module Select Screen
 function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModules, onViewCard, onFullReset }) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [handoffStatus, setHandoffStatus] = useState("");
   const allComplete = assignedModules.every(id => completedModules.includes(id));
 
   return (
@@ -1213,6 +1214,26 @@ function ModuleSelect({ primaryModule, assignedModules, onSelect, completedModul
                   View Card →
                 </button>
               </div>
+              <button
+                onClick={() => openPhase3(primaryModule, setHandoffStatus)}
+                style={{
+                  marginTop: "16px",
+                  width: "100%",
+                  padding: "16px 24px",
+                  background: C.gold,
+                  color: C.bg,
+                  border: "none",
+                  fontFamily: "'Syne', sans-serif",
+                  fontSize: "14px",
+                  fontWeight: 700,
+                  letterSpacing: "0.08em",
+                  textTransform: "uppercase",
+                  cursor: "pointer",
+                }}
+              >
+                Begin Phase 3 — Calibration Lab →
+              </button>
+              {handoffStatus && <p role="status" style={{ color: C.muted, lineHeight: 1.5, textAlign: "center", marginTop: "12px" }}>{handoffStatus}</p>}
             </div>
           )}
 

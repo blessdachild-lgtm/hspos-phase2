@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   validDecisionCounts,
   decisionGatePassed,
@@ -87,6 +88,13 @@ test("maps production and preview origins without mixing them", () => {
   assert.equal(phase3OriginFor("http://localhost:5173"), null);
   assert.equal(phase3OriginFor("https://hspos-phase3.vercel.app"), null);
   assert.equal(phase3OriginFor("https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app"), null);
+});
+
+test("completed dashboard keeps a private Phase 3 transfer path", async () => {
+  const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
+  assert.match(source, /Begin Phase 3 — Calibration Lab/);
+  assert.match(source, /openPhase3\(primaryModule, setHandoffStatus\)/);
+  assert.match(source, /allComplete &&/);
 });
 
 test("handoff URL carries context and no private journal content", () => {
