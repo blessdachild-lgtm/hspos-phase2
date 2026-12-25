@@ -90,6 +90,12 @@ test("maps production and preview origins without mixing them", () => {
   assert.equal(phase3OriginFor("https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app"), null);
 });
 
+test("keyboard focus remains visible on form controls", async () => {
+  const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
+  assert.match(source, /textarea:focus-visible/);
+  assert.match(source, /outline: 2px solid \$\{C\.gold\}/);
+});
+
 test("completed dashboard keeps a private Phase 3 transfer path", async () => {
   const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
   assert.match(source, /Begin Phase 3 — Calibration Lab/);

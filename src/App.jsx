@@ -2593,6 +2593,10 @@ export default function HSPOSPhase2() {
         font-family: 'Syne', sans-serif;
       }
       *, *::before, *::after { box-sizing: border-box; }
+      button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
+        outline: 2px solid ${C.gold};
+        outline-offset: 3px;
+      }
       body::before {
         content: '';
         position: fixed;
