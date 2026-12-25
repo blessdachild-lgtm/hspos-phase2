@@ -467,6 +467,21 @@ async function updateSmsFrequency(frequency) {
 }
 
 let paidAccessCode = "";
+let accessCodeWaiters = [];
+
+function requestAccessCode() {
+  return new Promise((resolve) => {
+    accessCodeWaiters.push(resolve);
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("hspos-access-required"));
+  });
+}
+
+function submitAccessCode(code) {
+  paidAccessCode = String(code || "").trim();
+  const waiters = accessCodeWaiters;
+  accessCodeWaiters = [];
+  waiters.forEach((resolve) => resolve(paidAccessCode));
+}
 
 async function ensureApiSession() {
   const response = await fetch("/api/session", {
@@ -477,12 +492,51 @@ async function ensureApiSession() {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && data.accessRequired) {
-    const entered = typeof window !== "undefined" ? window.prompt("Enter the HS-POS access code for authorized paid services.") : "";
+    const entered = await requestAccessCode();
     if (!entered) throw new Error("Access code required.");
-    paidAccessCode = entered;
     return ensureApiSession();
   }
   if (!response.ok) throw new Error(data.error || "SMS is unavailable.");
+}
+
+function AccessCodeGate() {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener("hspos-access-required", show);
+    return () => window.removeEventListener("hspos-access-required", show);
+  }, []);
+  if (!open) return null;
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(13,15,20,0.88)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 40, padding: "24px" }}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitAccessCode(code);
+          setCode("");
+          setOpen(false);
+        }}
+        style={{ width: "100%", maxWidth: "420px", background: C.surface, border: `2px solid ${C.border}`, padding: "24px" }}
+      >
+        <label htmlFor="hspos-access-code" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: "11px", letterSpacing: "0.15em", textTransform: "uppercase", color: C.muted, marginBottom: "10px" }}>
+          Preview access code
+        </label>
+        <input
+          id="hspos-access-code"
+          type="password"
+          autoComplete="off"
+          value={code}
+          onChange={(event) => setCode(event.target.value)}
+          style={{ width: "100%", background: C.bg, border: `2px solid ${C.border}`, color: C.text, padding: "12px 14px", marginBottom: "16px" }}
+        />
+        <div style={{ display: "flex", gap: "10px" }}>
+          <BtnPrimary type="submit">Continue →</BtnPrimary>
+          <button type="button" onClick={() => { submitAccessCode(""); setCode(""); setOpen(false); }} style={{ background: "transparent", border: `2px solid ${C.border}`, color: C.muted, padding: "12px 24px", cursor: "pointer" }}>Cancel</button>
+        </div>
+      </form>
+    </div>
+  );
 }
 
 async function updateUserDayIndex(phone, moduleId, dayIndex) {
@@ -651,10 +705,11 @@ function formatCompletionDate(iso) {
 }
 
 // Button Components
-function BtnPrimary({ children, onClick, disabled = false, full = false }) {
+function BtnPrimary({ children, onClick, disabled = false, full = false, type = "button" }) {
   const [hover, setHover] = useState(false);
   return (
     <button
+      type={type}
       onClick={onClick}
       disabled={disabled}
       onMouseEnter={() => setHover(true)}
@@ -987,7 +1042,7 @@ function PhoneSetupScreen({ onComplete }) {
       }
       if (data.verificationRequired) {
         setPendingPhone(e164);
-        setError("");
+        setError(data.reclaim ? "This number is already registered. Enter the verification code to restore your reminder settings." : "");
         return;
       }
       saveUserPhone(e164, frequency);
@@ -1019,7 +1074,7 @@ function PhoneSetupScreen({ onComplete }) {
         setError(data.error || "Verification failed. Reminders were not saved.");
         return;
       }
-      saveUserPhone(pendingPhone, frequency);
+      saveUserPhone(pendingPhone, data.frequency || frequency);
       onComplete();
     } catch (err) {
       setError(err.message || "Verification failed. Reminders were not saved.");
@@ -1193,10 +1248,11 @@ function ReminderPreferences() {
                 setStatus(data.error || "Verification failed. Reminders were not changed.");
                 return;
               }
-              saveUserPhone(phone, pendingFrequency);
-              setFrequency(pendingFrequency);
+              const restored = data.frequency || pendingFrequency;
+              saveUserPhone(phone, restored);
+              setFrequency(restored);
               setPendingFrequency("");
-              setStatus("Reminder preference saved.");
+              setStatus(data.reclaim ? "Reminder settings restored." : "Reminder preference saved.");
             } catch (err) {
               setStatus(err.message || "Verification failed. Reminders were not changed.");
             }
@@ -2901,6 +2957,7 @@ export default function HSPOSPhase2() {
   if (journey.storageCorrupt) {
     return (
       <div style={{ minHeight: "100vh", background: C.bg, color: C.text, padding: "80px 24px" }}>
+        <AccessCodeGate />
         <h2>Saved Phase 2 records could not be read</h2>
         <p style={{ maxWidth: "520px", lineHeight: 1.7, color: C.muted }}>Existing records were left unchanged and were not overwritten. You can close this tab and restore from a backup, or confirm that you want to start a new session.</p>
         <BtnPrimary onClick={() => {
@@ -2911,13 +2968,20 @@ export default function HSPOSPhase2() {
       </div>
     );
   }
-  if (screen === "entry") return <EntryScreen onEnter={handleEnter} />;
-  if (screen === "phoneSetup") return <PhoneSetupScreen onComplete={handlePhoneSetupComplete} />;
-  if (screen === "referenceCard") return <ReferenceCardScreen assignedModules={assignedModules} onBack={() => setScreen("dashboard")} />;
-  if (activeModule) {
+  let view = <ModuleSelect primaryModule={primaryModule} assignedModules={assignedModules} completedModules={completedModules} onSelect={handleSelectModule} onViewCard={() => setScreen("referenceCard")} onFullReset={handleFullReset} />;
+  if (screen === "entry") view = <EntryScreen onEnter={handleEnter} />;
+  else if (screen === "phoneSetup") view = <PhoneSetupScreen onComplete={handlePhoneSetupComplete} />;
+  else if (screen === "referenceCard") view = <ReferenceCardScreen assignedModules={assignedModules} onBack={() => setScreen("dashboard")} />;
+  else if (activeModule) {
     const isInstalled = completedModules.includes(activeModule);
-    if (isInstalled) return <InstalledModuleView moduleId={activeModule} onBack={() => setActiveModule(null)} onReRun={handleReRun} />;
-    return <ModuleView moduleId={activeModule} assignedModules={assignedModules} completedModules={completedModules} onBack={() => setActiveModule(null)} onComplete={handleComplete} />;
+    view = isInstalled
+      ? <InstalledModuleView moduleId={activeModule} onBack={() => setActiveModule(null)} onReRun={handleReRun} />
+      : <ModuleView moduleId={activeModule} assignedModules={assignedModules} completedModules={completedModules} onBack={() => setActiveModule(null)} onComplete={handleComplete} />;
   }
-  return <ModuleSelect primaryModule={primaryModule} assignedModules={assignedModules} completedModules={completedModules} onSelect={handleSelectModule} onViewCard={() => setScreen("referenceCard")} onFullReset={handleFullReset} />;
+  return (
+    <>
+      <AccessCodeGate />
+      {view}
+    </>
+  );
 }

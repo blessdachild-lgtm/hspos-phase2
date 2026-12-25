@@ -1,5 +1,4 @@
-import { getRedis } from "./security.js";
-import { validateTwilioSignature } from "./security.js";
+import { consumeSmsQuota, getRedis, validateTwilioSignature } from "./security.js";
 
 const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"]);
 const START_WORDS = new Set(["START", "UNSTOP", "YES"]);
@@ -51,7 +50,8 @@ export default async function handler(req, res) {
       if (existing) {
         await redis.hset(`user:${from}`, { ...existing, active: false, frequency: "off" });
       }
-      return res.status(200).send(twiml("HS-POS reminders are stopped. Reply START to resume."));
+      const stopReply = (await consumeSmsQuota()) ? "HS-POS reminders are stopped. Reply START to resume." : "";
+      return res.status(200).send(twiml(stopReply));
     }
     if (from && START_WORDS.has(body)) {
       const existing = await redis.hgetall(`user:${from}`);
@@ -62,7 +62,8 @@ export default async function handler(req, res) {
           frequency: existing.frequency === "off" ? "daily" : existing.frequency,
         });
       }
-      return res.status(200).send(twiml("HS-POS reminders are active again."));
+      const startReply = (await consumeSmsQuota()) ? "HS-POS reminders are active again." : "";
+      return res.status(200).send(twiml(startReply));
     }
     return res.status(200).send(twiml(""));
   } catch {

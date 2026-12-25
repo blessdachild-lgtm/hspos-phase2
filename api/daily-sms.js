@@ -1,4 +1,4 @@
-import { getRedis, rateLimit } from "./security.js";
+import { getRedis, consumeSmsQuota } from "./security.js";
 import { reminderUrl } from "./sms-templates.js";
 
 const PRESENCE_MESSAGES = {
@@ -116,7 +116,7 @@ export default async function handler(req, res) {
           results.skipped++;
           continue;
         }
-        if (!(await rateLimit(`sms:global:${day}`, 100, 24 * 60 * 60 * 1000))) {
+        if (!(await consumeSmsQuota(day))) {
           results.failed++;
           continue;
         }

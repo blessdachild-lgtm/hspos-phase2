@@ -105,13 +105,20 @@ test("registration cannot change another session's number or send custom SMS tex
   });
   await redis.sadd("registered_users", "+15555550123");
 
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
   const stolen = mockRes();
   await registerPhone(authedReq(second.token, {
     phoneNumber: "+15555550123",
     frequency: "off",
     update: true,
   }), stolen);
-  assert.equal(stolen.statusCode, 403);
+  globalThis.fetch = originalFetch;
+  assert.equal(stolen.statusCode, 200);
+  assert.equal(stolen.body.verificationRequired, true);
+  const unchanged = await redis.hgetall("user:+15555550123");
+  assert.equal(unchanged.frequency, "daily");
+  assert.equal(unchanged.sessionId, first.payload.sid);
 
   const custom = mockRes();
   await sendSms(authedReq(first.token, { to: "+15555550123", message: "spam" }), custom);
@@ -220,6 +227,158 @@ test("verifying an off registration does not send a confirmation text", async ()
   globalThis.fetch = originalFetch;
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.smsSent, false);
+  assert.equal(sent, 0);
+});
+
+test("a returning session can reclaim a verified number by re-verification and keep preferences", async () => {
+  process.env.HSPOS_API_SECRET = "test-secret";
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.VERCEL_ENV = "preview";
+  process.env.TWILIO_ACCOUNT_SID = "sid";
+  process.env.TWILIO_AUTH_TOKEN = "token";
+  process.env.TWILIO_PHONE_NUMBER = "+15555550100";
+  const redis = memoryRedis();
+  globalThis.__hsposRedis = redis;
+  const first = createSessionToken("test-secret");
+  const second = createSessionToken("test-secret");
+  await redis.hset("user:+15555550123", {
+    phoneNumber: "+15555550123",
+    sessionId: first.payload.sid,
+    verified: true,
+    active: true,
+    frequency: "alternate",
+    moduleId: "identity",
+    dayIndex: 3,
+    lastSent: "2026-01-02T13:00:00.000Z",
+    registeredAt: "2026-01-01T13:00:00.000Z",
+    arcComplete: false,
+  });
+  await redis.sadd("registered_users", "+15555550123");
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+
+  const reclaim = mockRes();
+  await registerPhone(authedReq(second.token, { phoneNumber: "+15555550123", frequency: "daily" }), reclaim);
+  assert.equal(reclaim.statusCode, 200);
+  assert.equal(reclaim.body.verificationRequired, true);
+  assert.equal(reclaim.body.reclaim, true);
+
+  const pending = await redis.hgetall("pending:+15555550123");
+  pending.codeHash = hashSecret("test-secret", "654321");
+  await redis.hset("pending:+15555550123", pending);
+  const verified = mockRes();
+  await verifyPhone(authedReq(second.token, { phoneNumber: "+15555550123", code: "654321" }), verified);
+  assert.equal(verified.statusCode, 200);
+  assert.equal(verified.body.reclaim, true);
+  assert.equal(verified.body.smsSent, false);
+  assert.equal(verified.body.frequency, "alternate");
+  const restored = await redis.hgetall("user:+15555550123");
+  assert.equal(restored.sessionId, second.payload.sid);
+  assert.equal(restored.frequency, "alternate");
+  assert.equal(Number(restored.dayIndex), 3);
+  assert.equal(restored.moduleId, "identity");
+  assert.equal(restored.lastSent, "2026-01-02T13:00:00.000Z");
+});
+
+test("verification, confirmation, and reactivation all consume the aggregate SMS cap", async () => {
+  process.env.HSPOS_API_SECRET = "test-secret";
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.VERCEL_ENV = "preview";
+  process.env.TWILIO_ACCOUNT_SID = "sid";
+  process.env.TWILIO_AUTH_TOKEN = "token";
+  process.env.TWILIO_PHONE_NUMBER = "+15555550100";
+  const redis = memoryRedis();
+  globalThis.__hsposRedis = redis;
+  const day = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 100; i += 1) await redis.incr(`hspos:rl:sms:global:${day}`);
+  const { token } = createSessionToken("test-secret");
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+
+  const blocked = mockRes();
+  await registerPhone(authedReq(token, { phoneNumber: "5555550123", frequency: "daily", moduleId: "state" }), blocked);
+  assert.equal(blocked.statusCode, 429);
+
+  await redis.hset("user:+15555550123", {
+    phoneNumber: "+15555550123",
+    sessionId: createSessionToken("test-secret").payload.sid,
+    verified: true,
+    active: false,
+    frequency: "off",
+    moduleId: "state",
+    dayIndex: 1,
+  });
+  const owner = createSessionToken("test-secret");
+  await redis.hset("user:+15555550123", { sessionId: owner.payload.sid });
+  const reactivation = mockRes();
+  await registerPhone(authedReq(owner.token, { phoneNumber: "+15555550123", frequency: "daily", update: true }), reactivation);
+  assert.equal(reactivation.statusCode, 429);
+});
+
+test("STOP still applies when the aggregate SMS cap is exhausted, and the reply is omitted", async () => {
+  process.env.TWILIO_AUTH_TOKEN = "twilio-token";
+  const redis = memoryRedis();
+  globalThis.__hsposRedis = redis;
+  const day = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 100; i += 1) await redis.incr(`hspos:rl:sms:global:${day}`);
+  await redis.hset("user:+15555550123", {
+    phoneNumber: "+15555550123",
+    verified: true,
+    active: true,
+    frequency: "daily",
+  });
+  const params = { From: "+15555550123", Body: "STOP" };
+  const url = "https://hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app/api/sms-inbound";
+  const data = Object.keys(params).sort().reduce((acc, key) => acc + key + params[key], url);
+  const signature = crypto.createHmac("sha1", "twilio-token").update(Buffer.from(data, "utf8")).digest("base64");
+  const res = mockRes();
+  await inboundSms({
+    method: "POST",
+    url: "/api/sms-inbound",
+    headers: {
+      host: "hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app",
+      "x-forwarded-proto": "https",
+      "x-twilio-signature": signature,
+    },
+    body: params,
+  }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(String(res.body).includes("reminders are stopped"), false);
+  const stopped = await redis.hgetall("user:+15555550123");
+  assert.equal(stopped.frequency, "off");
+  assert.equal(stopped.active, false);
+});
+
+test("first-time confirmation is deferred when the aggregate SMS cap is exhausted", async () => {
+  process.env.HSPOS_API_SECRET = "test-secret";
+  process.env.HS_POS_PAID_API_ENABLED = "true";
+  process.env.VERCEL_ENV = "preview";
+  process.env.TWILIO_ACCOUNT_SID = "sid";
+  process.env.TWILIO_AUTH_TOKEN = "token";
+  process.env.TWILIO_PHONE_NUMBER = "+15555550100";
+  const redis = memoryRedis();
+  globalThis.__hsposRedis = redis;
+  const day = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 100; i += 1) await redis.incr(`hspos:rl:sms:global:${day}`);
+  const { token, payload } = createSessionToken("test-secret");
+  await redis.hset("pending:+15555550123", {
+    phoneNumber: "+15555550123",
+    sessionId: payload.sid,
+    moduleId: "state",
+    frequency: "daily",
+    dayIndex: 0,
+    codeHash: hashSecret("test-secret", "123456"),
+    expiresAt: Date.now() + 60000,
+    attempts: 0,
+  });
+  let sent = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { sent += 1; return { ok: true, json: async () => ({}) }; };
+  const res = mockRes();
+  await verifyPhone(authedReq(token, { phoneNumber: "+15555550123", code: "123456" }), res);
+  globalThis.fetch = originalFetch;
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.verified, true);
+  assert.equal(res.body.smsSent, false);
+  assert.equal(res.body.confirmationDeferred, true);
   assert.equal(sent, 0);
 });
 

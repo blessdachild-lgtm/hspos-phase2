@@ -8,6 +8,7 @@ import {
   paidApiEnabled,
   rateLimit,
   readSession,
+  consumeSmsQuota,
 } from "./security.js";
 import { SMS_TEMPLATES } from "./sms-templates.js";
 
@@ -91,13 +92,44 @@ export default async function handler(req, res) {
     const existing = await redis.hgetall(`user:${formatted}`);
     const ownsExisting = existing && (existing.sessionId === session.sid) && (existing.verified === true || existing.verified === "true");
 
+    const verifiedExisting = existing && (existing.verified === true || existing.verified === "true");
+    const reclaimNeeded = verifiedExisting && existing.sessionId && existing.sessionId !== session.sid;
+
     if (req.body.update) {
-      if (!ownsExisting) {
+      if (!ownsExisting && !reclaimNeeded) {
         return res.status(403).json({ error: "This session cannot change that number." });
+      }
+      if (reclaimNeeded) {
+        if (!(await consumeSmsQuota(day))) {
+          return res.status(429).json({ error: "Too many requests." });
+        }
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        await redis.hset(`pending:${formatted}`, {
+          phoneNumber: formatted,
+          sessionId: session.sid,
+          moduleId: existing.moduleId || moduleId || "state",
+          frequency: existing.frequency || "daily",
+          dayIndex: existing.dayIndex || 0,
+          arcComplete: existing.arcComplete || false,
+          lastSent: existing.lastSent || "",
+          active: existing.active,
+          reclaim: true,
+          codeHash: hashSecret(secret, code),
+          expiresAt: Date.now() + 10 * 60 * 1000,
+          attempts: 0,
+        });
+        const sent = await sendTwilio(formatted, SMS_TEMPLATES.verification(code));
+        if (!sent.ok) {
+          return res.status(502).json({ error: "Verification text could not be sent." });
+        }
+        return res.status(200).json({ success: true, verificationRequired: true, reclaim: true, smsSent: true });
       }
       const nextFrequency = frequency || existing.frequency || "daily";
       const enabling = nextFrequency !== "off" && (existing.active === false || existing.active === "false" || existing.frequency === "off");
       if (enabling) {
+        if (!(await consumeSmsQuota(day))) {
+          return res.status(429).json({ error: "Too many requests." });
+        }
         const code = String(Math.floor(100000 + Math.random() * 900000));
         await redis.hset(`pending:${formatted}`, {
           phoneNumber: formatted,
@@ -105,6 +137,9 @@ export default async function handler(req, res) {
           moduleId: moduleId || existing.moduleId || "state",
           frequency: nextFrequency,
           dayIndex: typeof req.body.dayIndex === "number" ? req.body.dayIndex : existing.dayIndex || 0,
+          arcComplete: existing.arcComplete || false,
+          lastSent: existing.lastSent || "",
+          preserveProgress: true,
           codeHash: hashSecret(secret, code),
           expiresAt: Date.now() + 10 * 60 * 1000,
           attempts: 0,
@@ -126,12 +161,34 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, updated: true });
     }
 
-    if (existing && (existing.verified === true || existing.verified === "true") && existing.sessionId && existing.sessionId !== session.sid) {
-      return res.status(403).json({ error: "That number is already registered to another session." });
+    if (reclaimNeeded) {
+      if (!(await consumeSmsQuota(day))) {
+        return res.status(429).json({ error: "Too many requests." });
+      }
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      await redis.hset(`pending:${formatted}`, {
+        phoneNumber: formatted,
+        sessionId: session.sid,
+        moduleId: existing.moduleId || moduleId || "state",
+        frequency: existing.frequency || frequency || "daily",
+        dayIndex: existing.dayIndex || 0,
+        arcComplete: existing.arcComplete || false,
+        lastSent: existing.lastSent || "",
+        active: existing.active,
+        reclaim: true,
+        codeHash: hashSecret(secret, code),
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        attempts: 0,
+      });
+      const sent = await sendTwilio(formatted, SMS_TEMPLATES.verification(code));
+      if (!sent.ok) {
+        return res.status(502).json({ error: "Verification text could not be sent." });
+      }
+      return res.status(200).json({ success: true, verificationRequired: true, reclaim: true, smsSent: true });
     }
 
     const chosenFrequency = frequency || "daily";
-    if (!(await rateLimit(`sms:global:${day}`, 100, 24 * 60 * 60 * 1000))) {
+    if (!(await consumeSmsQuota(day))) {
       return res.status(429).json({ error: "Too many requests." });
     }
 

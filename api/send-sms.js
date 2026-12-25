@@ -7,6 +7,7 @@ import {
   paidApiEnabled,
   rateLimit,
   readSession,
+  consumeSmsQuota,
 } from "./security.js";
 import { SMS_TEMPLATES } from "./sms-templates.js";
 
@@ -33,7 +34,7 @@ export default async function handler(req, res) {
   if (
     !(await rateLimit(`sms:10m:${session.sid}:${ip}`, 5, 10 * 60 * 1000)) ||
     !(await rateLimit(`sms:day:${ip}:${day}`, 10, 24 * 60 * 60 * 1000)) ||
-    !(await rateLimit(`sms:global:${day}`, 100, 24 * 60 * 60 * 1000))
+    !(await consumeSmsQuota(day))
   ) {
     return res.status(429).json({ error: "Too many requests." });
   }

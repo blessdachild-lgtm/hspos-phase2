@@ -153,6 +153,12 @@ async function incrementUsage(key, limit, windowMs) {
   return rateLimit(key, limit, windowMs);
 }
 
+const DAILY_SMS_CAP = 100;
+
+async function consumeSmsQuota(day = new Date().toISOString().slice(0, 10)) {
+  return rateLimit(`sms:global:${day}`, DAILY_SMS_CAP, 24 * 60 * 60 * 1000);
+}
+
 function requireCronSecret(req) {
   const secret = process.env.CRON_SECRET;
   const authHeader = req.headers?.authorization;
@@ -189,4 +195,6 @@ module.exports = {
   getRedis,
   hashSecret,
   incrementUsage,
+  consumeSmsQuota,
+  DAILY_SMS_CAP,
 };

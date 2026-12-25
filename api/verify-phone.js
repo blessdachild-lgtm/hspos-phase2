@@ -8,6 +8,7 @@ import {
   paidApiEnabled,
   rateLimit,
   readSession,
+  consumeSmsQuota,
 } from "./security.js";
 import { SMS_TEMPLATES } from "./sms-templates.js";
 
@@ -75,27 +76,51 @@ export default async function handler(req, res) {
       return res.status(401).json({ error: "Verification code did not match." });
     }
 
-    await redis.hset(`user:${formatted}`, {
+    const existing = await redis.hgetall(`user:${formatted}`);
+    const reclaim = pending.reclaim === true || pending.reclaim === "true";
+    const preserve = reclaim || pending.preserveProgress === true || pending.preserveProgress === "true";
+    const stored = {
       phoneNumber: formatted,
-      moduleId: pending.moduleId || "state",
-      frequency: pending.frequency || "daily",
-      dayIndex: Number(pending.dayIndex || 0),
-      registeredAt: new Date().toISOString(),
-      lastSent: null,
-      active: pending.frequency !== "off",
+      moduleId: pending.moduleId || existing?.moduleId || "state",
+      frequency: pending.frequency || existing?.frequency || "daily",
+      dayIndex: Number(pending.dayIndex || existing?.dayIndex || 0),
+      registeredAt: preserve && existing?.registeredAt ? existing.registeredAt : new Date().toISOString(),
+      lastSent: preserve ? (pending.lastSent || existing?.lastSent || null) : null,
+      active: preserve ? !(pending.frequency === "off" || pending.active === false || pending.active === "false") : pending.frequency !== "off",
       verified: true,
       sessionId: session.sid,
-      arcComplete: false,
-    });
+      arcComplete: preserve ? (pending.arcComplete === true || pending.arcComplete === "true" || existing?.arcComplete === true || existing?.arcComplete === "true") : false,
+    };
+    await redis.hset(`user:${formatted}`, stored);
     await redis.sadd("registered_users", formatted);
     await redis.del(`pending:${formatted}`);
 
     let smsSent = false;
-    if (pending.frequency !== "off") {
+    if (!reclaim && pending.frequency !== "off") {
+      if (!(await consumeSmsQuota())) {
+        return res.status(200).json({
+          success: true,
+          verified: true,
+          smsSent: false,
+          confirmationDeferred: true,
+          frequency: stored.frequency,
+          moduleId: stored.moduleId,
+          dayIndex: stored.dayIndex,
+          reclaim,
+        });
+      }
       const sent = await sendTwilio(formatted, SMS_TEMPLATES.confirmation);
       smsSent = sent.ok;
     }
-    return res.status(200).json({ success: true, verified: true, smsSent });
+    return res.status(200).json({
+      success: true,
+      verified: true,
+      smsSent,
+      reclaim,
+      frequency: stored.frequency,
+      moduleId: stored.moduleId,
+      dayIndex: stored.dayIndex,
+    });
   } catch {
     return res.status(500).json({ error: "Verification failed" });
   }
