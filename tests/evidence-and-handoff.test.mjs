@@ -81,11 +81,12 @@ test("prevents Decision gate bypass when logs or counts are incomplete", () => {
 test("maps production and preview origins without mixing them", () => {
   assert.equal(phase3OriginFor("https://hspos-phase2.vercel.app"), "https://hspos-phase3.vercel.app");
   assert.equal(
-    phase3OriginFor("https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app"),
-    "https://hspos-phase3-git-feature-ope-08cebb-blessdachild-2816s-projects.vercel.app"
+    phase3OriginFor("https://hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app"),
+    "https://hspos-phase3-git-integration-wo-004-blessdachild-2816s-projects.vercel.app"
   );
   assert.equal(phase3OriginFor("http://localhost:5173"), null);
   assert.equal(phase3OriginFor("https://hspos-phase3.vercel.app"), null);
+  assert.equal(phase3OriginFor("https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app"), null);
 });
 
 test("handoff URL carries context and no private journal content", () => {

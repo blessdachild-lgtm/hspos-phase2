@@ -47,8 +47,8 @@ export function gateEvidenceReady({ logs, decisionEvidence, moduleId, evidenceSi
 
 export function phase3OriginFor(sourceOrigin) {
   if (sourceOrigin === "https://hspos-phase2.vercel.app") return "https://hspos-phase3.vercel.app";
-  if (sourceOrigin === "https://hspos-phase2-git-feature-ope-075e73-blessdachild-2816s-projects.vercel.app") {
-    return "https://hspos-phase3-git-feature-ope-08cebb-blessdachild-2816s-projects.vercel.app";
+  if (sourceOrigin === "https://hspos-phase2-git-integration-wo-004-blessdachild-2816s-projects.vercel.app") {
+    return "https://hspos-phase3-git-integration-wo-004-blessdachild-2816s-projects.vercel.app";
   }
   return null;
 }
